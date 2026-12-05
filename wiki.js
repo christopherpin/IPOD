@@ -18,7 +18,7 @@
  * }
  * null means Wikipedia has no article we could confidently match.
  *
- * Talks to Wikipedia straight from the browser (CORS via origin=*), at most two requests at a time,
+ * Talks to Wikipedia straight from the browser (CORS via origin=*), at most three requests at a time,
  * and caches every answer in localStorage under "wiki." so each album is only fetched once.
  */
 (function(){
@@ -27,7 +27,8 @@
 const API = "https://en.wikipedia.org/w/api.php";
 const PREFIX = "wiki.v1.";
 const HIT_TTL = 90 * 864e5, MISS_TTL = 14 * 864e5;
-const CONCURRENCY = 2;
+const CONCURRENCY = 3;
+let troubles = 0; // lookups that failed on a network or server error (Discover uses it to tell a partial result)
 
 /* ---------- cache ---------- */
 const store = {
@@ -249,7 +250,7 @@ function lookup(album){
   if (!inflight.has(k)){
     inflight.set(k, find(album)
       .then(v => { store.set(k, { t: Date.now(), v }); return v; })
-      .catch(() => null)                    // network trouble: don't cache, try again next visit
+      .catch(() => (troubles++, null))      // network trouble: don't cache, try again next visit
       .finally(() => inflight.delete(k)));
   }
   return inflight.get(k);
@@ -260,7 +261,7 @@ async function lookupAll(albums, onEach){
   return out;
 }
 
-const Wiki = { lookup, lookupAll, cached, clear, _test: { findInfobox, cleanValue, cleanTitle, toInfo, list, norm, sameArtist } };
+const Wiki = { lookup, lookupAll, cached, clear, get troubles(){ return troubles; }, _test: { findInfobox, cleanValue, cleanTitle, toInfo, list, norm, sameArtist } };
 if (typeof window !== "undefined") window.Wiki = Wiki;
 if (typeof module !== "undefined") module.exports = Wiki;
 })();

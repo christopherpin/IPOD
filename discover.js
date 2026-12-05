@@ -27,7 +27,18 @@ const norm = s => (s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCas
 const keyOf = (name, artist) => norm(name) + "|" + norm(artist);
 const yearOf = d => { const y = parseInt(String(d || "").slice(0, 4), 10); return y > 1000 ? y : null; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const cap = (p, ms, fallback) => Promise.race([p, sleep(ms).then(() => fallback)]).catch(() => fallback);
+// Every lookup that fails or runs out of time is counted, so a result built while a site was slow or
+// unreachable can say so (partial) and be looked up again soon instead of being kept for a month.
+let trouble = 0;
+// p, or fallback if p fails or hasn't answered within ms
+const cap = (p, ms, fallback) => new Promise(res => {
+  let done = false;
+  const end = (v, late) => { if (done) return; done = true; clearTimeout(t); if (late) trouble++; res(v); };
+  const t = setTimeout(() => end(fallback, true), Math.max(0, ms));
+  Promise.resolve(p).then(v => end(v), () => end(fallback, true));
+});
+// bumped when the reasons get better, so Discovers saved before that are looked up again
+const VERSION = 2;
 const LIVE = /\b(live|greatest hits|best of|hits|collection|anthology|essential|essentials|remix(es)?|karaoke|tribute|instrumentals?|unplugged|sessions|demos?|b-sides|rarities|playlist|edition|remaster(ed)?)\b/i;
 
 /* ---------- remembered answers ----------
@@ -47,7 +58,7 @@ const inflight = new Map();
 function remember(kind, key, days, fn){
   const k = MEMO + kind + "." + (key.length > 80 ? hash(key) : key);
   try{ const e = JSON.parse(localStorage.getItem(k)); if (e && Date.now() - e.t < days * 864e5) return Promise.resolve(e.v); }catch{}
-  if (!inflight.has(k)) inflight.set(k, Promise.resolve().then(fn).then(v => { if (v !== undefined) save(k, { t: Date.now(), v }); return v ?? null; }, () => null).finally(() => inflight.delete(k)));
+  if (!inflight.has(k)) inflight.set(k, Promise.resolve().then(fn).then(v => { if (v !== undefined) save(k, { t: Date.now(), v }); else trouble++; return v ?? null; }, () => (trouble++, null)).finally(() => inflight.delete(k)));
   return inflight.get(k);
 }
 
@@ -184,6 +195,43 @@ SELECT DISTINCT ?viaLabel ?albLabel ?perfLabel ?date WHERE {
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 } LIMIT 40`);
 
+/* Each artist's genres, from Wikidata: what "sounds like it" falls back on when an album has no Wikipedia
+   article (or one without genres). Asked for many artists in one query, remembered artist by artist.
+   Artists with a MusicBrainz id are matched by it; the rest by name, among Wikidata items that are on
+   MusicBrainz (so a band, not a city or a film that happens to share the name). */
+const GENERIC = /^(rock|rock music|pop|pop music|music|popular music|alternative|indie|indie music|singer songwriter|experimental music)$/;
+async function artistGenres(people){
+  const out = new Map(), todo = [];
+  for (const p of people){
+    const k = MEMO + "ag." + norm(p.name);
+    try{ const e = JSON.parse(localStorage.getItem(k)); if (e && Date.now() - e.t < 90 * 864e5){ out.set(norm(p.name), e.v); continue; } }catch{}
+    if (!todo.some(x => norm(x.name) === norm(p.name))) todo.push(p);
+  }
+  for (let i = 0; i < todo.length; i += 40){
+    const chunk = todo.slice(i, i + 40), byMb = chunk.filter(p => p.mbid), byName = chunk.filter(p => !p.mbid);
+    const parts = [];
+    if (byMb.length) parts.push(`{ VALUES (?key ?mb) { ${byMb.map(p => `(${JSON.stringify(norm(p.name))} ${JSON.stringify(p.mbid)})`).join(" ")} } ?a wdt:P434 ?mb . }`);
+    if (byName.length) parts.push(`{ VALUES (?key ?name) { ${byName.map(p => `(${JSON.stringify(norm(p.name))} ${JSON.stringify(p.name)}@en)`).join(" ")} }
+      { ?a rdfs:label ?name } UNION { ?a skos:altLabel ?name } ?a wdt:P434 ?anyMb . }`);
+    const q = `SELECT DISTINCT ?key ?gLabel WHERE { ${parts.join(" UNION ")} ?a wdt:P136 ?g .
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } LIMIT 2000`;
+    let rows;
+    try{
+      const r = await fetch("https://query.wikidata.org/sparql?format=json&query=" + encodeURIComponent(q), { headers: { Accept: "application/sparql-results+json" } });
+      if (!r.ok) throw new Error(r.status);
+      rows = ((await r.json()).results?.bindings || []).map(b => ({ key: b.key?.value, g: b.gLabel?.value }));
+    }catch{ trouble++; continue; } // not remembered, so it's asked again next time
+    for (const p of chunk){
+      const k = norm(p.name);
+      const gs = [...new Set(rows.filter(r => r.key === k && r.g && !/^Q\d+$/.test(r.g)).map(r => r.g))];
+      out.set(k, gs); save(MEMO + "ag." + k, { t: Date.now(), v: gs });
+    }
+  }
+  return out;
+}
+// the genres two lists share (ignoring catch-alls like "rock music"), in the first list's order
+const sharedGenres = (xs, ys) => (xs || []).filter(g => !GENERIC.test(norm(g)) && (ys || []).some(h => norm(h) === norm(g)));
+
 /* ---------- Wikipedia: the critics an article cites ---------- */
 const CRITICS = [
   [/pitchfork/i, "Pitchfork"], [/rolling\s*stone/i, "Rolling Stone"], [/pazz|village\s*voice|villagevoice/i, "The Village Voice"],
@@ -257,7 +305,8 @@ const lc = g => /^[A-Z][a-z]/.test(g) && !/^(K|J|C)-pop|^Britpop/i.test(g) ? g[0
 async function find(seed, opts = {}){
   const owned = opts.owned || (() => false);
   const A = seed.artist, T = seed.name;
-  const wikiAlbum = a => window.Wiki ? cap(Wiki.lookup({ name: a.name, artists: [{ name: a.artist }] }), 9000, null) : Promise.resolve(null);
+  const trouble0 = trouble + (window.Wiki?.troubles || 0);
+  const wikiAlbum = (a, ms = 15000) => window.Wiki ? cap(Wiki.lookup({ name: a.name, artists: [{ name: a.artist }] }), ms, null) : Promise.resolve(null);
 
   // 1. the album itself and its artist, everywhere at once
   const [dzA, mbid, seedWiki] = await Promise.all([cap(dzArtist(A), 9000, null), cap(mbArtist(A), 9000, null), wikiAlbum(seed)]);
@@ -279,7 +328,7 @@ async function find(seed, opts = {}){
   const cands = new Map();
   const cand = name => { const k = norm(name); if (!k || k === norm(A) || exclude.has(k)) return null; if (!cands.has(k)) cands.set(k, { name, src: {} }); return cands.get(k); };
   related.forEach((a, i) => { const c = cand(a.name); if (c){ c.src.deezer = i + 1; c.dzId = a.id; } });
-  lb.forEach((a, i) => { const c = cand(a.name); if (c) c.src.lb = i + 1; });
+  lb.forEach((a, i) => { const c = cand(a.name); if (c){ c.src.lb = i + 1; c.mbid = a.artist_mbid; } });
   for (const l of links){
     const c = cand(l.otherLabel);
     if (!c) continue;
@@ -313,22 +362,41 @@ async function find(seed, opts = {}){
   const found = [...resolved, ...prodRecs].filter(Boolean);
   const seen = new Set();
   const uniq = found.filter(x => { const k = keyOf(x.rec.name, x.rec.artist); if (seen.has(k)) return false; seen.add(k); return true; });
-  await Promise.all(uniq.map(async x => {
-    x.wiki = await wikiAlbum(x.rec);
-    x.sents = x.wiki ? await cap(criticSentences(x.wiki.title), 9000, []) : [];
-  }));
+  // Wikipedia answers two questions at a time, so with 20-odd albums the last ones in line used to run out
+  // of time on a clock that started when they joined the line, and came back with no genres and no critics
+  // (just "fans also play"). Now they all share one generous deadline, closest matches first in line.
+  const until = Date.now() + 30000, left = () => until - Date.now();
+  const [genres] = await Promise.all([
+    cap(artistGenres([{ name: A, mbid }, ...uniq.map(x => ({ name: x.c.name, mbid: x.c.mbid }))]), 20000, new Map()),
+    ...uniq.map(async x => {
+      x.wiki = await wikiAlbum(x.rec, left());
+      x.sents = x.wiki ? await cap(criticSentences(x.wiki.title), left(), []) : [];
+    })
+  ]);
 
   // 4. the reasons, from what was found: short, and not all worded the same way
   const seedGenres = (seedWiki?.genres || []).map(g => g.trim()).filter(Boolean);
+  const seedArtistGenres = genres.get(norm(A)) || [];
+  const seedProducers = (seedWiki?.producers || []).filter(p => norm(p) !== norm(A));
   const out = [];
   for (const x of uniq){
     const { c, rec, wiki, sents } = x, B = c.name;
-    const shared = seedGenres.filter(g => (wiki?.genres || []).some(h => norm(h) === norm(g)));
+    // the albums' genres (Wikipedia) when both have them, otherwise the artists' (Wikidata)
+    let shared = sharedGenres(seedGenres, wiki?.genres), byArtist = false;
+    if (!shared.length){ shared = sharedGenres(seedArtistGenres.concat(seedGenres), (genres.get(norm(B)) || []).concat(wiki?.genres || [])); byArtist = shared.length > 0; }
+    // the same producer, from the two albums' Wikipedia infoboxes, when Wikidata didn't record it
+    if (!c.src.producer && !c.src.links){
+      const p = seedProducers.find(p => norm(p) !== norm(B) && (wiki?.producers || []).some(q => norm(q) === norm(p)));
+      if (p) c.src = { ...c.src, producer: p, infobox: true };
+    }
     // a critic tying the two together, in either album's article (or the artist's)
     const tie = criticLine(sents, [A, T]) || criticLine(seedSents, [B, rec.name]);
     const link = (c.src.links || [])[0];
     const kind = link || c.src.producer ? "link" : shared.length ? "sound" : "fans";
-    const why = [reason(kind, { A, B, T, R: rec.name, g: list(shared.slice(0, 2).map(lc)), src: c.src, link })];
+    const g = list(shared.slice(0, 2).map(lc));
+    const why = kind === "sound" && byArtist
+      ? [reason("artistGenre", { A, B, T, g, src: c.src }), reason("fans", { A, B, T, src: c.src })]
+      : [reason(kind, { A, B, T, R: rec.name, g, src: c.src, link })];
     if (tie) why.push(`${tie.outlets[0]}, via Wikipedia: “${trim(tie.text, 100)}”`);
     const strength = (tie ? -50 : 0) + (kind === "sound" ? -shared.length * 5 : 0) +
       Math.min(c.src.deezer || 40, c.src.lb || 40, c.src.second ? 20 + c.src.second : 40) - (c.src.deezer && c.src.lb ? 10 : 0);
@@ -336,8 +404,9 @@ async function find(seed, opts = {}){
   }
   const group = k => out.filter(r => r.kind === k).sort((a, b) => a.strength - b.strength).slice(0, k === "link" ? 6 : 8);
   const recs = [...group("sound"), ...group("fans"), ...group("link")].map(({ strength, ...r }) => r);
-  log(`Discover ${T}${round ? " (refresh " + round + ")" : ""}: ${uniq.length} albums found, ${recs.length} shown`);
-  return { seed: { ...seed, genres: seedGenres }, recs, at: Date.now() };
+  const partial = trouble + (window.Wiki?.troubles || 0) > trouble0;
+  log(`Discover ${T}${round ? " (refresh " + round + ")" : ""}: ${uniq.length} albums found, ${recs.length} shown${partial ? " (some lookups failed or timed out)" : ""}`);
+  return { seed: { ...seed, genres: seedGenres }, recs, at: Date.now(), v: VERSION, partial };
 }
 
 // One short sentence saying why, picked from a few wordings by the artist's name, so it stays the
@@ -356,12 +425,14 @@ const WORDS = {
   influenced: ["{A} is a documented influence on {B} (Wikidata, cited).", "Carries {A}'s torch: Wikidata lists {A} as an influence on {B}, with a source."],
   memberOf: ["{A} was a member of {B} (Wikidata).", "Shares people with {A}: {A} played in {B} (Wikidata)."],
   member: ["{via} played in both {A} and {B} (Wikidata).", "Same hands: {via} is in {A} and {B} (Wikidata)."],
-  producer: ["{via} produced both {T} and {R} (Wikidata).", "Same producer as {T}: {via} (Wikidata)."]
+  producer: ["{via} produced both {T} and {R} (Wikidata).", "Same producer as {T}: {via} (Wikidata)."],
+  producerBox: ["{via} produced both {T} and {R}, per their Wikipedia pages.", "Same producer as {T}: {via} (Wikipedia)."],
+  artistGenre: ["Wikidata files {B} under {g}, like {A}.", "{g}, the same corner as {A} (Wikidata).", "{B} and {A} share {g} on Wikidata."]
 };
 function reason(kind, v){
   const s = v.src, by = s.deezer && s.lb ? "Both" : s.deezer ? "Deezer" : s.lb ? "Lb" : s.second ? "Second" : "";
-  let key = kind === "link" ? (s.producer ? "producer" : v.link.kind) : kind + by;
-  if (!WORDS[key]) key = kind === "sound" ? "sound" : "fansDeezer";
+  let key = kind === "link" ? (s.producer ? (s.infobox ? "producerBox" : "producer") : v.link.kind) : kind === "artistGenre" ? kind : kind + by;
+  if (!WORDS[key]) key = kind === "sound" ? "sound" : kind === "artistGenre" ? kind : "fansDeezer";
   const via = s.producer || s.via || v.link?.via || "";
   const opts = WORDS[key], n = [...norm(v.B)].reduce((a, ch) => a + ch.charCodeAt(0), 0);
   const text = opts[n % opts.length].replace(/\{(\w+)\}/g, (_, k) => ({ A: v.A, B: v.B, T: v.T, R: v.R, g: v.g, via })[k] ?? "");
@@ -460,7 +531,7 @@ const cover = (name, artist) => remember("dzcover", norm(artist) + "|" + norm(na
   return a ? { src: a.cover_big || a.cover_medium || "", dz: a.id, url: a.link || ("https://www.deezer.com/album/" + a.id) } : undefined;
 });
 
-const Discover = { find, render, cover,
+const Discover = { find, render, cover, VERSION,
   _test: { sentences, mentions, criticLine, outletOf, accolade, norm } };
 if (typeof window !== "undefined") window.Discover = Discover;
 })();
