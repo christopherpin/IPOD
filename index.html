@@ -270,8 +270,8 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 </nav>
 
 <script src="ipod.js?v=2026-10-04h"></script>
-<script src="wiki.js?v=2026-10-04h"></script>
-<script src="discover.js?v=2026-10-04h"></script>
+<script src="wiki.js?v=2026-12-05a"></script>
+<script src="discover.js?v=2026-12-05a"></script>
 <script src="lineage.js?v=2026-10-04h"></script>
 <script src="browsed.js?v=2026-11-09"></script>
 <script>
@@ -1387,17 +1387,28 @@ function savedPut(tab, res){
   LS.set(savedName(tab), all);
 }
 const relooking = new Set();
+// A Discover is also looked up again sooner when it was made with an older version of discover.js (its
+// reasons are thinner) or when some site was slow or unreachable at the time (partial), 10 minutes on.
 function refreshLater(tab, saved, look, merge){
-  const k = tab + savedKey(saved.seed);
-  if (Date.now() - (saved.at || 0) < SAVED[tab] || relooking.has(k)) return;
+  const k = tab + savedKey(saved.seed), age = Date.now() - (saved.at || 0);
+  const due = age >= SAVED[tab] || tab === "discover" && ((saved.v || 1) < Discover.VERSION || saved.partial && age > 10 * 6e4);
+  if (!due || relooking.has(k)) return;
   relooking.add(k);
   look().then(fresh => { if (fresh) savedPut(tab, merge(savedGet(tab, saved.seed) || saved, fresh)); }).catch(() => {}).finally(() => relooking.delete(k));
 }
+// Albums already there keep their place but take the newer, fuller reason (unless the new lookup was
+// itself partial and has less to say).
 function addRecs(old, fresh){
   const k = r => resultKey(r.name, r.artist), have = new Set(old.recs.map(k)), now = Date.now();
+  const byKey = new Map(fresh.recs.map(r => [k(r), r]));
+  const kept = old.recs.map(r => {
+    const f = byKey.get(k(r));
+    if (!f || (fresh.partial && (f.kind === "fans" || f.why.length < r.why.length))) return r;
+    return { ...r, kind: f.kind, why: f.why, critic: f.critic };
+  });
   const added = fresh.recs.filter(r => !have.has(k(r))).map(r => ({ ...r, added: now }));
-  const recs = ["sound", "fans", "link"].flatMap(kind => [...old.recs, ...added].filter(r => r.kind === kind));
-  return { ...old, recs, at: now };
+  const recs = ["sound", "fans", "link"].flatMap(kind => [...kept, ...added].filter(r => r.kind === kind));
+  return { ...old, recs, at: now, v: fresh.v, partial: !!fresh.partial };
 }
 const ownedSet = () => new Set(albums.map(x => resultKey(x.name || (x.title || "").split(" · ")[0], x.artist || "")));
 const findRecs = (seed, more = {}) => { const have = ownedSet(); return Discover.find(seed, { owned: (n, ar) => have.has(resultKey(n, ar)), ...more }); };
