@@ -33,9 +33,26 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-
 /* Wax showing the albums you browsed but didn't buy: its tab turns white instead of yellow */
 .views button.on.browsing{color:#fff}
 /* where shop photos are dropped (or tapped to pick, on a phone), above the browsed albums */
+.bbar{display:flex;gap:4px;margin:4px 4px 0}
+.bbar .bdrop{flex:1;margin:0}
+.bbin{flex:none;font:600 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--muted);background:none;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:0 14px;cursor:pointer}
+.bbin.on{color:#000;background:var(--rank);border-color:var(--rank)}
+/* each browsed album's verdict, in its corner: a ring until you've listened, filled yellow when you like it */
+.btile{position:relative}
+.brate{position:absolute;right:6px;bottom:6px;width:22px;height:22px;padding:0;border-radius:50%;border:2px solid rgba(255,255,255,.85);background:rgba(0,0,0,.45);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.brate.like{background:var(--rank);border-color:var(--rank)}
+.brate.dislike{background:#000;border-color:#666}
+.brate.dislike::after{content:"✕";color:#bbb;font:700 11px/18px system-ui,sans-serif;display:block}
+#rmenu button.now{background:rgba(0,0,0,.14)}
 .bdrop{display:flex;align-items:center;justify-content:center;margin:4px 4px 0;height:56px;border:1px dashed rgba(255,255,255,.25);border-radius:8px;
   color:var(--muted);font:600 12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:0 12px;cursor:pointer}
 .bdrop.over{border-color:var(--rank);color:var(--rank)}
+/* Fix Album Selection: the Queue tab's search over everything, with your photo beside it for comparing */
+.fix{position:fixed;inset:0;z-index:30;overflow-y:auto;background:var(--bg)}
+.fix .qbar{gap:10px;align-items:center}
+.fix #fixShot{width:44px;height:44px;object-fit:cover;border-radius:6px;flex:none}
+.fix #fixbody{padding:0 4px 24px}
+.fix .qres > div{cursor:pointer}
 /* iPod sits in the middle and is always bigger than the rest */
 /* thin white lines between the groups: Queue | Discover Lineage Decades | iPod Wall Wax B&M | Pantheon */
 .views .sep{flex:0 0 1px;align-self:stretch;margin:7px 3px;background:rgba(255,255,255,.7)}
@@ -188,9 +205,16 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <!-- B&M: record shops you've visited, city by city (shops.js) -->
 <main class="shops hidden" id="shops"></main>
 <main class="hidden" id="browsed">
-  <label class="bdrop" id="bdrop"><input type="file" id="bfile" accept="image/*" multiple hidden><span id="bdropText">Drop photos of albums here</span></label>
+  <div class="bbar">
+    <label class="bdrop" id="bdrop"><input type="file" id="bfile" accept="image/*" multiple hidden><span id="bdropText">Drop photos of albums here</span></label>
+    <button class="bbin hidden" id="bbin"></button>
+  </div>
   <div class="wall" id="browsedGrid"></div>
 </main>
+<div class="fix hidden" id="fix">
+  <div class="qbar"><img id="fixShot" alt=""><input id="fixq" type="search" placeholder="Search for the right album" autocomplete="off" spellcheck="false"></div>
+  <div id="fixbody"></div>
+</div>
 <main class="queue hidden" id="queue">
   <div class="qbar"><input id="qsearch" type="search" placeholder="Search for an album" autocomplete="off" spellcheck="false"></div>
   <div id="qbody"></div>
@@ -242,6 +266,12 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
   <button data-act="ipodout">Remove From iPod</button>
   <button data-act="ipodin">Add To iPod</button>
   <button data-act="decades">View In Decades</button>
+  <button data-act="fixalbum">Fix Album Selection</button>
+</div>
+<div class="menu hidden" id="rmenu">
+  <button data-rate="">Not Listened Yet</button>
+  <button data-rate="like">Like</button>
+  <button data-rate="dislike">Dislike</button>
 </div>
 <div class="menu hidden" id="dmenu">
   <button data-act="expand">Expand Decade</button>
@@ -277,7 +307,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <script src="wiki.js?v=2026-12-05a"></script>
 <script src="discover.js?v=2026-12-05a"></script>
 <script src="lineage.js?v=2026-10-04h"></script>
-<script src="browsed.js?v=2026-12-31"></script>
+<script src="browsed.js?v=2026-12-31b"></script>
 <script src="shops.js?v=2026-12-31a"></script>
 <script>
 "use strict";
@@ -791,6 +821,7 @@ async function readPhotos(files){
       try { photo = await Browsed.shrink(f); small = await Browsed.thumb(photo); found = await Browsed.identify(photo, key); }
       catch(e){ if (e.kind === "key"){ LS.del("gemini.key"); waiting.unshift(f); n--; reading = false; return aiSetup(e.message); } }
       if (!small) continue; // not a picture the page can open
+      await Browsed.toBin(photo);
       const hits = [];
       for (const r of found){
         const id = browsedItem(r).id;
@@ -806,11 +837,111 @@ async function readPhotos(files){
   drawBrowsed();
   binNote(missed ? `Couldn't make out ${missed} ${missed > 1 ? "photos" : "photo"}, so ${missed > 1 ? "they show" : "it shows"} as you took ${missed > 1 ? "them" : "it"}. Drop more photos here` : "");
 }
+/* Not Listened Yet, Like or Dislike for each browsed album (wax.rating, by album id); disliked ones go to the bin,
+   where they stay until you change your mind */
+const ratings = () => LS.get("wax.rating", {});
+let binView = false;
 function drawBrowsed(){
-  const list = browsedAll().map(browsedItem).filter(a => a.src);
-  fillGrid($("#browsedGrid"), list);
-  [...$("#browsedGrid").children].forEach((img, i) => { img.dataset.cover = list[i].src; if (list[i].photoOnly) img.dataset.photo = "only"; });
+  const r = ratings(), all = browsedAll().map(browsedItem).filter(a => a.src), binned = all.filter(a => r[a.id] === "dislike").length;
+  if (binView && !binned) binView = false; // the bin's empty again: back to your albums
+  const list = all.filter(a => (r[a.id] === "dislike") === binView);
+  const frag = document.createDocumentFragment();
+  for (const a of list){
+    const t = document.createElement("div"); t.className = "btile";
+    const img = document.createElement("img");
+    img.src = a.src; img.loading = "lazy"; img.alt = ""; img.title = a.title; img.dataset.id = a.id; img.dataset.cover = a.src;
+    if (a.photoOnly) img.dataset.photo = "only";
+    img.onload = () => img.classList.add("in");
+    const b = document.createElement("button"); b.className = "brate " + (r[a.id] || ""); b.dataset.id = a.id;
+    b.title = { like: "Liked", dislike: "Disliked" }[r[a.id]] || "Not listened yet";
+    t.append(img, b); frag.appendChild(t);
+  }
+  $("#browsedGrid").replaceChildren(frag);
+  $("#bbin").classList.toggle("hidden", !binned && !binView);
+  $("#bbin").classList.toggle("on", binView);
+  $("#bbin").textContent = binView ? "Back To Albums" : "Disliked · " + binned;
 }
+$("#bbin").onclick = () => { binView = !binView; drawBrowsed(); };
+const rmenu = $("#rmenu");
+let rateFor = null;
+$("#browsedGrid").addEventListener("click", e => {
+  const b = e.target.closest(".brate");
+  if (!b) return;
+  rateFor = b.dataset.id;
+  const now = ratings()[rateFor] || "";
+  for (const x of rmenu.querySelectorAll("button")) x.classList.toggle("now", x.dataset.rate === now);
+  rmenu.classList.remove("hidden");
+  const r = b.getBoundingClientRect(), w = rmenu.offsetWidth, h = rmenu.offsetHeight;
+  rmenu.style.left = Math.max(4, Math.min(r.right - w, innerWidth - w - 4)) + "px";
+  rmenu.style.top = (r.top - h - 6 > 4 ? r.top - h - 6 : Math.min(r.bottom + 6, innerHeight - h - 4)) + "px";
+});
+rmenu.onclick = e => {
+  const x = e.target.closest("button");
+  if (!x || !rateFor) return;
+  const r = ratings();
+  if (x.dataset.rate) r[rateFor] = x.dataset.rate; else delete r[rateFor];
+  LS.set("wax.rating", r);
+  rmenu.classList.add("hidden"); rateFor = null;
+  drawBrowsed();
+};
+addEventListener("pointerdown", e => { if (!e.target.closest("#rmenu, .brate")){ rmenu.classList.add("hidden"); rateFor = null; } }, true);
+/* Fix Album Selection: search for the album the photo really shows, and pick it; it takes the old one's place */
+let fixing = null, fixRes = [], fixSeq = 0, fixTimer = 0;
+function fixAlbum(it){
+  fixing = it; fixRes = [];
+  $("#fixShot").src = shots.get(it.id) || it.src || "";
+  $("#fixq").value = it.photoOnly ? "" : (it.album + " " + it.artist);
+  $("#fixbody").replaceChildren();
+  $("#fix").classList.remove("hidden");
+  $("#fixq").focus(); $("#fixq").select();
+  if ($("#fixq").value) $("#fixq").dispatchEvent(new Event("input"));
+}
+const closeFix = () => { $("#fix").classList.add("hidden"); fixing = null; };
+$("#fixq").addEventListener("input", () => {
+  clearTimeout(fixTimer);
+  const q = $("#fixq").value.trim(), seq = ++fixSeq;
+  if (!q){ fixRes = []; $("#fixbody").replaceChildren(); return; }
+  fixTimer = setTimeout(async () => {
+    const res = await searchAlbums(q);
+    if (seq !== fixSeq || !fixing) return;
+    fixRes = res;
+    const frag = document.createDocumentFragment();
+    if (!res.length){ const p = document.createElement("p"); p.className = "qnote"; p.textContent = "Nothing found."; frag.appendChild(p); }
+    else {
+      const grid = document.createElement("div"); grid.className = "qgrid qres";
+      for (const r of res){
+        const cell = document.createElement("div"); cell.dataset.key = r.key;
+        const cap = document.createElement("div"); cap.className = "qcap";
+        const n = document.createElement("div"); n.textContent = r.name;
+        const sub = document.createElement("div"); sub.className = "sub"; sub.textContent = [r.artist, r.year].filter(Boolean).join(" · ");
+        cap.append(n, sub); cell.append(qtile(r), cap); grid.appendChild(cell);
+      }
+      frag.appendChild(grid);
+    }
+    $("#fixbody").replaceChildren(frag);
+  }, 450);
+});
+$("#fixbody").addEventListener("click", async e => {
+  const cell = e.target.closest(".qres > div"), r = cell && fixRes.find(x => x.key === cell.dataset.key), old = fixing;
+  if (!r || !old) return;
+  closeFix();
+  const pick = { name: r.name, artist: r.artist, year: r.year, src: "", at: Date.now() };
+  // a clean cover: Spotify's when it has the album, otherwise the one the search found
+  pick.src = (await spotifyFor(browsedItem(pick)).catch(() => null))?.src || r.src || await discogsCover(pick).catch(() => null) || "";
+  const id = browsedItem(pick).id;
+  if (id === old.id || !pick.src) return;
+  const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === old.id), dup = mine.some(x => browsedItem(x).id === id);
+  if (i >= 0){ pick.at = mine[i].at || pick.at; if (dup) mine.splice(i, 1); else mine[i] = pick; }
+  else if (!dup) mine.unshift(pick);
+  LS.set("wax.browsed", mine);
+  const rt = ratings(); if (rt[old.id] && !rt[id]){ rt[id] = rt[old.id]; } delete rt[old.id]; LS.set("wax.rating", rt);
+  // your photo goes with the album you picked
+  const blob = (await Browsed.photos()).get(old.id);
+  if (blob){ await Browsed.keepPhoto(id, blob); await Browsed.dropPhoto(old.id); shots.delete(id); shotURL(id, blob); }
+  drawBrowsed();
+});
+$("#fix").addEventListener("click", e => { if (e.target.id === "fix" || e.target.id === "fixbody") closeFix(); });
+addEventListener("keydown", e => { if (e.key === "Escape" && fixing) closeFix(); });
 // double-click an album to flip between its cover and your photo of it
 $("#browsedGrid").addEventListener("dblclick", e => {
   const img = e.target.closest("img"), shot = img && shots.get(img.dataset.id);
@@ -2144,12 +2275,25 @@ document.addEventListener("contextmenu", e => {
   if (!tile) return;
   e.preventDefault();
   if (drag) return;
+  // an album you browsed has just two choices: the Queue tab, and fixing which album your photo was taken for
+  if (tile.closest("#browsed")){
+    const it = browsedAll().map(browsedItem).find(r => r.id === tile.dataset.id);
+    if (!it) return;
+    menuFor = it;
+    for (const b of menu.querySelectorAll("button")) b.classList.toggle("hidden", !(b.dataset.act === "fixalbum" || b.dataset.act === "queue" && !it.photoOnly));
+    if (!it.photoOnly){
+      const qb = menu.querySelector('[data-act="queue"]'), known = LS.get("wax.spotify", {})[it.id];
+      qb.disabled = false; qb.textContent = inQueue(known || it) ? "Remove From Queue" : "Send To Queue";
+      spotifyFor(it).catch(() => {});
+    }
+    return placeMenu(e);
+  }
+  menu.querySelector('[data-act="fixalbum"]').classList.add("hidden");
   // a Wax record stands in for its Spotify version, which is looked up straight away
   // so does an album in Discover's row
   const rec = tile.closest("#wax") && (LS.get(WAX)?.list || []).find(r => r.id === tile.dataset.id)
     || tile.closest("#browsed") && browsedAll().map(browsedItem).find(r => r.id === tile.dataset.id) || tile.closest("#discover") && discoverItem(+tile.dataset.i)
     || tile.closest("#lineage") && lineageItem(tile.dataset.list, +tile.dataset.i);
-  if (rec?.photoOnly) return; // a photo no album was found for: nothing to send anywhere
   if (rec) rec.wax = true;
   const album = rec || (tile.closest("#pantheon, #ipod") ? byAnyId(tile.dataset.id) : albums.find(a => a.id === tile.dataset.id));
   if (!album) return;
@@ -2191,6 +2335,7 @@ menu.onclick = e => {
     for (const a of albums) if (a.artist === album.ipodArtist && !offIpod(a)) setOnIpod(a, false);
     return;
   }
+  if (act === "fixalbum"){ closeMenu(); fixAlbum(album); return; }
   if (act === "discover"){ closeMenu(); discover(album); return; }
   if (act === "lineage"){ closeMenu(); toLineage(album); return; }
   if (act === "decades"){ closeMenu(); viewInDecades(album); return; }

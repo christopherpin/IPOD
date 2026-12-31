@@ -65,6 +65,7 @@ const done = q => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.
 // small and light: plenty to tell whether the cover matches, a few dozen KB each
 const thumb = blob => shrink(blob, 480, 0.7);
 async function keepPhoto(id, small){ try{ await done((await store("thumbs", "readwrite")).put(small, id)); }catch{} }
+async function dropPhoto(id){ try{ await done((await store("thumbs", "readwrite")).delete(id)); }catch{} }
 async function photos(){
   const out = new Map();
   try{
@@ -73,13 +74,21 @@ async function photos(){
   }catch{}
   return out;
 }
+// the full-size photo (as sent to Gemini) is kept for a day, then only the small copy remains
+const FULL_HOURS = 24;
+async function toBin(photo){ try{ await done((await store("photos", "readwrite")).add({ at: Date.now(), photo, kept: true })); }catch{} }
+// photos from before small copies were kept come back once (to be given to their albums); a day on, any photo goes
 async function oldBin(){
   try{
-    const s = await store("photos", "readwrite"), all = await done(s.getAll());
-    if (all.length) s.clear();
-    return all;
+    const s = await store("photos", "readwrite"), all = await done(s.getAll()), cut = Date.now() - FULL_HOURS * 36e5;
+    const todo = all.filter(x => !x.kept);
+    for (const x of all){
+      if (x.at < cut) s.delete(x.id);
+      else if (!x.kept){ x.kept = true; s.put(x); }
+    }
+    return todo;
   } catch { return []; }
 }
 
-window.Browsed = { shrink, thumb, identify, keepPhoto, photos, oldBin };
+window.Browsed = { shrink, thumb, identify, keepPhoto, dropPhoto, photos, toBin, oldBin };
 })();
