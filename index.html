@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="ipod.css?v=2026-10-04h">
 <link rel="stylesheet" href="discover.css?v=2026-10-04h">
 <link rel="stylesheet" href="lineage.css?v=2026-10-04h">
+<link rel="stylesheet" href="shops.css?v=2026-12-31a">
 <style>
 :root{ --rank:#ffd400; --rank-dark:#947b00; --text-dark:#878788; --bg:#0b0b0c; --tile:#161618; --text:#e9e9ea; --muted:#8a8a90; --accent:#1ed760; }
 *{box-sizing:border-box}
@@ -36,7 +37,7 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-
   color:var(--muted);font:600 12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:0 12px;cursor:pointer}
 .bdrop.over{border-color:var(--rank);color:var(--rank)}
 /* iPod sits in the middle and is always bigger than the rest */
-/* thin white lines between the groups: Queue | Discover Lineage Decades | iPod Wall Wax | Pantheon */
+/* thin white lines between the groups: Queue | Discover Lineage Decades | iPod Wall Wax B&M | Pantheon */
 .views .sep{flex:0 0 1px;align-self:stretch;margin:7px 3px;background:rgba(255,255,255,.7)}
 .views.dock-left .sep,.views.dock-right .sep{flex-basis:1px;margin:3px 10px}
 @media (max-width:520px){.views button{padding:8px 7px;font-size:11px}}
@@ -184,6 +185,8 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <main class="decades hidden" id="decades"></main>
 <main class="pantheon hidden" id="pantheon"></main>
 <main class="wall hidden" id="wax"></main>
+<!-- B&M: record shops you've visited, city by city (shops.js) -->
+<main class="shops hidden" id="shops"></main>
 <main class="hidden" id="browsed">
   <label class="bdrop" id="bdrop"><input type="file" id="bfile" accept="image/*" multiple hidden><span id="bdropText">Drop photos of albums here</span></label>
   <div class="wall" id="browsedGrid"></div>
@@ -265,6 +268,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
   <button data-view="ipod" data-label="iPod">iPod</button>
   <button data-view="wall" data-label="Wall">Wall</button>
   <button data-view="wax" data-label="Wax">Wax</button>
+  <button data-view="shops" data-label="B&amp;M">B&amp;M</button>
   <span class="sep"></span>
   <button data-view="pantheon" data-label="Pantheon">Pantheon</button>
 </nav>
@@ -274,6 +278,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <script src="discover.js?v=2026-12-05a"></script>
 <script src="lineage.js?v=2026-10-04h"></script>
 <script src="browsed.js?v=2026-12-31"></script>
+<script src="shops.js?v=2026-12-31a"></script>
 <script>
 "use strict";
 const LS = {
@@ -1647,7 +1652,7 @@ $("#aiSetup").addEventListener("click", e => { if (e.target.id === "aiSetup") e.
 addEventListener("keydown", e => { if (e.key === "Escape") $("#aiSetup").classList.add("hidden"); });
 
 /* ---------- views ---------- */
-let view = ["wall", "decades", "pantheon", "wax", "queue", "ipod", "discover", "lineage"].includes(LS.get("view")) ? LS.get("view") : "wall";
+let view = ["wall", "decades", "pantheon", "wax", "queue", "ipod", "discover", "lineage", "shops"].includes(LS.get("view")) ? LS.get("view") : "wall";
 function setView(v){
   view = v; LS.set("view", v);
   $("#wall").classList.toggle("hidden", v !== "wall");
@@ -1656,6 +1661,7 @@ function setView(v){
   $("#queue").classList.toggle("hidden", v !== "queue");
   $("#discover").classList.toggle("hidden", v !== "discover");
   $("#lineage").classList.toggle("hidden", v !== "lineage");
+  $("#shops").classList.toggle("hidden", v !== "shops");
   if (v === "ipod") showIpod(); else $("#ipod").classList.add("hidden");
   document.body.classList.toggle("ipod-view", v === "ipod");
   if (v === "queue"){ renderQueue(); if (matchMedia("(pointer: fine)").matches) $("#qsearch").focus({ preventScroll: true }); }
@@ -1668,9 +1674,11 @@ function setView(v){
   if (v === "pantheon") renderPantheon();
   if (v === "discover") renderDiscover();
   if (v === "lineage") renderLineage();
+  if (v === "shops") Shops.render();
   $("#wallNone").classList.toggle("hidden", !(v === "wall" && wallFilter && !albums.some(a => wallFilter.has(a.id))));
   placeSearch();
 }
+Shops.bind();
 let waxClick = 0;
 $("#views").onclick = e => {
   const b = e.target.closest("button");
