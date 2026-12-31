@@ -1078,6 +1078,7 @@ function qtile(it){
   return t;
 }
 let qResults = null, qSeq = 0, qTimer = 0;
+let qCleared = null, qClearTimer = 0; // what Clear Queue took away, while Undo is still offered
 function renderQueue(){
   const body = $("#qbody"), frag = document.createDocumentFragment(), note = text => { const p = document.createElement("p"); p.className = "qnote"; p.textContent = text; frag.appendChild(p); };
   if (qResults){
@@ -1106,6 +1107,10 @@ function renderQueue(){
       frag.appendChild(grid);
     }
     const head = document.createElement("div"); head.className = "qhead"; head.innerHTML = "<h3>Queue</h3>";
+    // Clear Queue empties the row; for a few seconds after, Undo puts it all back
+    const cb = document.createElement("button"); cb.className = "qbtn";
+    if (qCleared){ cb.textContent = "Undo"; cb.dataset.act = "undoclear"; head.appendChild(cb); }
+    else if (list.length){ cb.textContent = "Clear Queue"; cb.dataset.act = "clear"; head.appendChild(cb); }
     frag.prepend(head);
   }
   body.replaceChildren(frag);
@@ -1124,6 +1129,19 @@ $("#qsearch").addEventListener("input", () => {
 });
 $("#qsearch").addEventListener("keydown", e => { if (e.key === "Escape" && e.target.value){ e.target.value = ""; e.target.dispatchEvent(new Event("input")); } });
 $("#qbody").addEventListener("click", e => {
+  const qact = e.target.closest(".qhead button")?.dataset.act;
+  if (qact === "clear"){
+    qCleared = queueList(); LS.set(QUEUE, []);
+    clearTimeout(qClearTimer); qClearTimer = setTimeout(() => { qCleared = null; if (view === "queue" && !qResults) renderQueue(); }, 8000);
+    renderQueue(); return;
+  }
+  if (qact === "undoclear"){
+    clearTimeout(qClearTimer);
+    // anything added since the clear stays, after the albums that come back
+    const now = queueList(), back = qCleared || [];
+    LS.set(QUEUE, [...back, ...now.filter(x => !back.some(y => y.key === x.key))]);
+    qCleared = null; renderQueue(); return;
+  }
   const cell = e.target.closest(".qres > div");
   if (cell){
     const it = qResults.find(r => r.key === cell.dataset.key), list = queueList(), has = list.some(x => x.key === it.key);
