@@ -14,7 +14,7 @@
 .shops .shop h3{margin:0;font-size:15px}
 .shops .shop .meta{color:var(--muted);font-size:12px;margin:2px 0 6px}
 .shops .shop p{margin:4px 0 0;white-space:pre-wrap}
-.shops .shop b{color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;margin-right:6px}
+
 .shops form{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--tile);border-radius:10px;padding:14px;margin:0 0 16px}
 .shops form label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .shops form .wide{grid-column:1/-1}
@@ -27,3 +27,20 @@ body.phone .shops{padding-bottom:calc(var(--dock) + 16px)}
 body.dock-top .shops{padding-top:var(--dock)}
 body.dock-left .shops{padding-left:var(--dock)}
 body.dock-right .shops{padding-right:var(--dock)}
+/* each city's map, above its shops */
+.shops .smap{height:240px;border-radius:10px;overflow:hidden;margin:0 0 8px;background:var(--tile)}
+.shops .spin{background:var(--rank);border:2px solid #000;border-radius:50%;box-shadow:0 0 0 2px rgba(255,212,0,.35)}
+.shops .stip{background:#000;color:var(--rank);border:0;font-weight:700;box-shadow:none}
+.shops .stip::before{display:none}
+.shops .leaflet-container{background:#1a1a1c;font:12px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.shops .leaflet-control-attribution{background:rgba(0,0,0,.6);color:var(--muted)}
+.shops .leaflet-control-attribution a{color:var(--muted)}
+.shops .nopin{color:var(--muted);font-size:12px;margin-top:6px}
+.shops .shop{transition:box-shadow .3s}
+.shops .shop.flash{box-shadow:0 0 0 2px var(--rank)}
+/* Leaflet's panes sit at z-index 400+, so keep each map in its own layer under the tab bar */
+.shops .smap{position:relative;z-index:0;isolation:isolate}
+.shops .city.shut .smap{display:none}
+.shops .leaflet-container .leaflet-control-attribution{background:rgba(0,0,0,.65);color:var(--muted)}
+.shops .leaflet-bar a{background:#000;color:var(--text);border-bottom-color:#2a2a2e}
+.shops .leaflet-bar{border:0}
