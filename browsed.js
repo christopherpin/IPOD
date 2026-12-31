@@ -76,7 +76,24 @@ async function photos(){
 }
 // the full-size photo (as sent to Gemini) is kept for a day, then only the small copy remains
 const FULL_HOURS = 24;
-async function toBin(photo){ try{ await done((await store("photos", "readwrite")).add({ at: Date.now(), photo, kept: true })); }catch{} }
+async function toBin(photo, ids){ try{ await done((await store("photos", "readwrite")).add({ at: Date.now(), photo, kept: true, ids })); }catch{} }
+// an album deleted from the grid takes its full-size photo with it (once no other album from that photo remains)
+// the full-size photo follows its album when Fix Album Selection gives it a new one
+async function renameInBin(from, to){
+  try{
+    const s = await store("photos", "readwrite"), all = await done(s.getAll());
+    for (const x of all) if ((x.ids || []).includes(from)){ x.ids = [...new Set(x.ids.map(k => k === from ? to : k))]; s.put(x); }
+  }catch{}
+}
+async function dropFromBin(id){
+  try{
+    const s = await store("photos", "readwrite"), all = await done(s.getAll());
+    for (const x of all) if ((x.ids || []).includes(id)){
+      x.ids = x.ids.filter(k => k !== id);
+      if (x.ids.length) s.put(x); else s.delete(x.id);
+    }
+  }catch{}
+}
 // photos from before small copies were kept come back once (to be given to their albums); a day on, any photo goes
 async function oldBin(){
   try{
@@ -90,5 +107,5 @@ async function oldBin(){
   } catch { return []; }
 }
 
-window.Browsed = { shrink, thumb, identify, keepPhoto, dropPhoto, photos, toBin, oldBin };
+window.Browsed = { shrink, thumb, identify, keepPhoto, dropPhoto, photos, toBin, dropFromBin, renameInBin, oldBin };
 })();
