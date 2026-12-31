@@ -671,7 +671,7 @@ async function discogsVinyl(user){
   const out = [];
   for (let page = 1, pages = 1; page <= pages; ){
     const r = await fetch(`https://api.discogs.com/users/${encodeURIComponent(user)}/collection/folders/0/releases` +
-      `?per_page=100&page=${page}&sort=added&sort_order=desc&${DISCOGS}`);
+      `?per_page=100&page=${page}&sort=added&sort_order=desc&${DISCOGS}`, { cache: "no-store" });
     if (r.status === 429){ await sleep(5000); continue; }
     if (r.status === 404) throw new Error("Couldn't find that Discogs username.");
     if (r.status === 401 || r.status === 403) throw new Error("That collection is private. In Discogs, open Settings, then Privacy, and make your collection public.");
@@ -689,25 +689,37 @@ async function discogsVinyl(user){
   }
   return out;
 }
-let waxRefreshed = false;
+// Discogs is asked again each time Wax opens (at most once a minute), starting as soon as the page loads,
+// so records you've just added show up the next time you open Wax
+let waxAsk = null, waxAskedAt = 0, waxShown = "";
+function waxFetch(user){
+  if (!waxAsk || Date.now() - waxAskedAt > 60000){
+    waxAskedAt = Date.now();
+    waxAsk = discogsVinyl(user).then(list => { LS.set(WAX, { user, list }); return list; });
+    waxAsk.catch(() => { waxAsk = null; });
+  }
+  return waxAsk;
+}
 const DISCOGS_USER = "christopherpinradoi"; // whose records Wax shows unless another username is typed in
 async function renderWax(){
   const user = LS.get("discogs") || DISCOGS_USER;
   const setup = msg => { $("#waxSetup").classList.remove("hidden"); $("#waxUser").value = user || ""; $("#waxMsg").textContent = msg || ""; };
   if (!user) return setup();
   $("#waxSetup").classList.add("hidden");
-  const cached = LS.get(WAX);
-  if (cached && cached.user === user){
-    // last visit's records straight away; fetch a fresh list quietly for next time
-    if (!$("#wax").childElementCount) fillGrid($("#wax"), cached.list);
-    if (!waxRefreshed){ waxRefreshed = true; discogsVinyl(user).then(list => LS.set(WAX, { user, list })).catch(() => {}); }
-    return;
-  }
+  const cached = LS.get(WAX), fresh = waxFetch(user);
+  const draw = list => {
+    // only redrawn when the records changed, and only as Wax opens, never while you're looking at it
+    const key = list.map(r => r.id).join();
+    if (view === "wax" && waxMode !== "browsed" && key !== waxShown){ fillGrid($("#wax"), list); waxShown = key; }
+  };
   $("#loading").classList.remove("hidden");
   try {
-    const list = await discogsVinyl(user);
-    LS.set(WAX, { user, list }); waxRefreshed = true;
-    if (view === "wax") fillGrid($("#wax"), list);
+    if (cached && cached.user === user){
+      // wait a moment for Discogs' latest; if it's slow, last visit's records now and the new ones next time
+      draw(await Promise.race([fresh.catch(() => cached.list), sleep(4000).then(() => cached.list)]));
+      return;
+    }
+    draw(await fresh);
   } catch(e){ if (view === "wax" && waxMode !== "browsed") setup(e.message); }
   finally { $("#loading").classList.add("hidden"); }
 }
@@ -788,7 +800,7 @@ $("#waxForm").onsubmit = e => {
   e.preventDefault();
   const u = $("#waxUser").value.trim();
   if (!u) return void ($("#waxMsg").textContent = "Type your Discogs username first.");
-  LS.set("discogs", u); $("#wax").replaceChildren(); renderWax();
+  LS.set("discogs", u); $("#wax").replaceChildren(); waxShown = ""; waxAsk = null; renderWax();
 };
 
 /* ---------- queue: albums you want to hear, found anywhere ---------- */
@@ -2312,7 +2324,10 @@ $("#form").onsubmit = async e => {
 };
 
 (async () => {
-  const startViews = () => { $("#views").classList.remove("hidden"); measureDock(); setView(view); };
+  const startViews = () => {
+    $("#views").classList.remove("hidden"); measureDock(); setView(view);
+    waxFetch(LS.get("discogs") || DISCOGS_USER).catch(() => {}); // Discogs' latest, ready for when Wax opens
+  };
   if (new URLSearchParams(location.search).has("demo")){
     const fake = Array.from({length: 240}, (_, i) => {
       const c = document.createElement("canvas"); c.width = c.height = 64;
