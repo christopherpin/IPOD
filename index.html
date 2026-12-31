@@ -48,6 +48,8 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-
 #browsedGrid img{-webkit-user-drag:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
 #browsedGrid img.placeholder{opacity:.15}
 #browsedGrid .btile.over{outline:2px solid var(--rank);outline-offset:-2px}
+/* selecting several albums at once (Select, or shift / ctrl / cmd-click): chosen ones are outlined in yellow */
+#browsedGrid .btile.sel::after{content:"";position:absolute;inset:0;border:3px solid var(--rank);background:rgba(255,214,0,.18);pointer-events:none}
 .bdrop{display:flex;align-items:center;justify-content:center;margin:4px 4px 0;height:56px;border:1px dashed rgba(255,255,255,.25);border-radius:8px;
   color:var(--muted);font:600 12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:0 12px;cursor:pointer}
 .bdrop.over{border-color:var(--rank);color:var(--rank)}
@@ -212,6 +214,9 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
   <div class="bbar">
     <label class="bdrop" id="bdrop"><input type="file" id="bfile" accept="image/*" multiple hidden><span id="bdropText">Drop photos of albums here</span></label>
     <button class="bbin hidden" id="bundo">Undo</button>
+    <button class="bbin hidden" id="bsel">Select</button>
+    <button class="bbin hidden" id="bselStore"></button>
+    <button class="bbin hidden" id="bselDel"></button>
     <button class="bbin hidden" id="bbin"></button>
   </div>
   <div class="wall" id="browsedGrid"></div>
@@ -817,36 +822,66 @@ async function readPhotos(files){
   if (!key) return aiSetup("Reading your photos needs a Gemini key.");
   reading = true;
   const added = [];
-  let n = 0, missed = 0;
-  const have = new Set(browsedAll().map(r => browsedItem(r).id));
+  let n = 0, missed = 0, skipped = 0;
+  // the grid's albums, stored ones included, so nothing already there comes back
+  const have = new Set(browsedAll().map(r => browsedItem(r).id)), seen = LS.get("wax.photos.seen", {});
   try {
     while (waiting.length){
       const f = waiting.shift();
       binNote(`Reading ${++n} of ${n + waiting.length}…`);
+      // the very same photo as one already in the grid is skipped before Gemini is asked
+      const hash = await photoHash(f);
+      if (hash && (seen[hash] || []).some(id => have.has(id))){ skipped++; continue; }
       let photo = null, small = null, found = [];
       try { photo = await Browsed.shrink(f); small = await Browsed.thumb(photo); found = await Browsed.identify(photo, key); }
       catch(e){ if (e.kind === "key"){ LS.del("gemini.key"); waiting.unshift(f); n--; reading = false; return aiSetup(e.message); } }
       if (!small) continue; // not a picture the page can open
-      const hits = [];
+      const hits = [], already = [];
       for (const r of found){
         const id = browsedItem(r).id;
-        if (have.has(id)){ hits.push(id); continue; } // already in the grid: it gets this photo too
+        if (have.has(id)){ already.push(id); continue; } // already in the grid: not added twice
         r.src = await coverFor(r);
         if (r.src){ added.push({ ...r, at: Date.now() }); have.add(id); hits.push(id); }
       }
-      if (!hits.length){ missed++; const e = photoEntry(Date.now()); added.push(e); hits.push(e.id); }
+      if (hash) seen[hash] = [...hits, ...already];
+      if (!hits.length && already.length){
+        skipped++;
+        // an album already there that has no photo of its own yet gets this one
+        for (const id of already) if (!shots.has(id)){ await Browsed.keepPhoto(id, small); shotURL(id, small); }
+        continue;
+      }
+      if (!hits.length){ missed++; const e = photoEntry(Date.now()); added.push(e); hits.push(e.id); if (hash) seen[hash] = [e.id]; }
       for (const id of hits){ await Browsed.keepPhoto(id, small); shots.delete(id); shotURL(id, small); }
       await Browsed.toBin(photo, hits);
     }
-  } finally { reading = false; }
+  } finally { reading = false; LS.set("wax.photos.seen", seen); }
   if (added.length) LS.set("wax.browsed", [...added.reverse(), ...LS.get("wax.browsed", [])]);
   drawBrowsed();
-  binNote(missed ? `Couldn't make out ${missed} ${missed > 1 ? "photos" : "photo"}, so ${missed > 1 ? "they show" : "it shows"} as you took ${missed > 1 ? "them" : "it"}. Drop more photos here` : "");
+  const count = (k, one, more) => k + " " + (k === 1 ? one : more);
+  const said = [count(added.length - missed, "album added", "albums added")];
+  if (skipped) said.push(count(skipped, "photo skipped, already in the grid", "photos skipped, already in the grid"));
+  if (missed) said.push(count(missed, "photo couldn't be made out, so it shows as you took it", "photos couldn't be made out, so they show as you took them"));
+  binNote(said.join(" · "));
+}
+// a fingerprint of the photo file itself, to spot the very same photo dropped again
+async function photoHash(f){
+  try { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()))].slice(0, 12).map(b => b.toString(16).padStart(2, "0")).join(""); }
+  catch { return ""; }
+}
+// keep the fingerprints in step when an album's id changes (Fix Album Selection) or it's deleted
+function seenRename(from, to){
+  const seen = LS.get("wax.photos.seen", {});
+  for (const h in seen){
+    seen[h] = [...new Set(seen[h].map(id => id === from ? to : id))].filter(Boolean);
+    if (!seen[h].length) delete seen[h];
+  }
+  LS.set("wax.photos.seen", seen);
 }
 /* Not Listened Yet, Spotlight ("like") or Store ("dislike") for each browsed album (wax.rating, by album id);
    stored ones go to the Stored bin, where they stay until you change your mind */
 const ratings = () => LS.get("wax.rating", {});
-let binView = false;
+let binView = false, selecting = false;
+const picked = new Set(); // album ids chosen for Store / Delete together
 function drawBrowsed(){
   const r = ratings(), all = browsedAll().map(browsedItem).filter(a => a.src), binned = all.filter(a => r[a.id] === "dislike").length;
   if (binView && !binned) binView = false; // the bin's empty again: back to your albums
@@ -860,16 +895,19 @@ function drawBrowsed(){
     img.onload = () => img.classList.add("in");
     const b = document.createElement("button"); b.className = "brate " + (r[a.id] || ""); b.dataset.id = a.id;
     b.title = { like: "In the spotlight", dislike: "Stored" }[r[a.id]] || "Not listened yet";
+    t.classList.toggle("sel", picked.has(a.id));
     t.append(img, b); frag.appendChild(t);
   }
   $("#browsedGrid").replaceChildren(frag);
   $("#bbin").classList.toggle("hidden", !binned && !binView);
   $("#bbin").classList.toggle("on", binView);
   $("#bbin").textContent = binView ? "Back To Albums" : "Stored · " + binned;
+  for (const id of [...picked]) if (!list.some(a => a.id === id)) picked.delete(id); // only what's on screen stays chosen
+  selBar(list.length);
 }
 $("#bbin").onclick = () => { binView = !binView; drawBrowsed(); };
 /* drag an album to rearrange the grid (press and hold on a phone); the order is kept in wax.browsed */
-let bpend = null, bdrag = null;
+let bpend = null, bdrag = null, bDragEnd = 0;
 $("#browsedGrid").addEventListener("pointerdown", e => {
   const img = e.target.closest("img");
   if (!img || e.button > 0 || bdrag) return;
@@ -919,7 +957,7 @@ function bend(){
   if (bpend){ clearTimeout(bpend.timer); bpend = null; }
   if (!bdrag) return;
   const { img, ghost, over } = bdrag;
-  bdrag = null;
+  bdrag = null; bDragEnd = Date.now();
   ghost.remove(); over?.classList.remove("over"); img.classList.remove("placeholder");
   if (!over) return;
   // it takes the place of the album it was dropped on; the albums between shift along by one
@@ -1021,37 +1059,90 @@ $("#fixbody").addEventListener("click", async e => {
   if (blob){ shots.delete(id); shotURL(id, blob); }
   drawBrowsed();
   if (blob){ await Browsed.keepPhoto(id, blob); await Browsed.dropPhoto(old.id); }
-  Browsed.renameInBin(old.id, id);
+  Browsed.renameInBin(old.id, id); seenRename(old.id, id);
 });
 /* Delete From Grid: the album leaves the grid at once; its photo (small copy and full size) is deleted a few
    seconds later, unless you press Undo first */
 let undoDel = null;
-function deleteBrowsed(it){
+// one Undo at a time: a new change finishes the last one
+function offerUndo(msg, undo, finish = () => {}){
   if (undoDel) undoDel.finish();
-  const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === it.id);
-  if (i < 0) return;
-  const [entry] = mine.splice(i, 1), rt = ratings(), rating = rt[it.id];
-  if (!LS.set("wax.browsed", mine)) return binNote("Couldn't save that: this browser's storage for the site is full.");
-  delete rt[it.id]; LS.set("wax.rating", rt);
-  drawBrowsed();
   const u = undoDel = {
-    finish(){ clearTimeout(u.timer); if (undoDel === u) undoDel = null; $("#bundo").classList.add("hidden"); binNote();
-      Browsed.dropPhoto(it.id); Browsed.dropFromBin(it.id); if (shots.has(it.id)){ URL.revokeObjectURL(shots.get(it.id)); shots.delete(it.id); } },
-    undo(){ clearTimeout(u.timer); undoDel = null; $("#bundo").classList.add("hidden"); binNote();
-      const now = LS.get("wax.browsed", []); now.splice(Math.min(i, now.length), 0, entry); LS.set("wax.browsed", now);
-      if (rating){ const r = ratings(); r[it.id] = rating; LS.set("wax.rating", r); }
-      drawBrowsed(); },
+    finish(){ clearTimeout(u.timer); if (undoDel === u) undoDel = null; $("#bundo").classList.add("hidden"); binNote(); finish(); },
+    undo(){ clearTimeout(u.timer); undoDel = null; $("#bundo").classList.add("hidden"); binNote(); undo(); drawBrowsed(); },
     timer: setTimeout(() => u.finish(), 6000)
   };
-  binNote(`Deleted ${it.photoOnly ? "that photo" : it.album}`);
+  binNote(msg);
   $("#bundo").classList.remove("hidden");
 }
+const many = (items, one) => items.length > 1 ? items.length + " albums" : one;
+function deleteBrowsed(items){
+  items = [].concat(items);
+  const mine = LS.get("wax.browsed", []), ids = new Set(items.map(it => it.id)), rt = ratings();
+  const gone = mine.map((x, i) => [i, x]).filter(([, x]) => ids.has(browsedItem(x).id));
+  if (!gone.length) return;
+  const kept = Object.fromEntries([...ids].filter(id => rt[id]).map(id => [id, rt[id]]));
+  if (!LS.set("wax.browsed", mine.filter(x => !ids.has(browsedItem(x).id)))) return binNote("Couldn't save that: this browser's storage for the site is full.");
+  for (const id of ids) delete rt[id];
+  LS.set("wax.rating", rt);
+  drawBrowsed();
+  offerUndo(`Deleted ${many(items, items[0].photoOnly ? "that photo" : items[0].album)}`, () => {
+    const now = LS.get("wax.browsed", []);
+    for (const [i, x] of gone) now.splice(Math.min(i, now.length), 0, x); // back where each one was
+    LS.set("wax.browsed", now);
+    LS.set("wax.rating", { ...ratings(), ...kept });
+  }, () => {
+    for (const id of ids){ Browsed.dropPhoto(id); Browsed.dropFromBin(id); seenRename(id, null); if (shots.has(id)){ URL.revokeObjectURL(shots.get(id)); shots.delete(id); } }
+  });
+}
+// Store several at once (or, in the Stored bin, put them back as Not Listened Yet)
+function rateBrowsed(items, rating){
+  const rt = ratings(), before = Object.fromEntries(items.map(it => [it.id, rt[it.id]]));
+  for (const it of items){ if (rating) rt[it.id] = rating; else delete rt[it.id]; }
+  LS.set("wax.rating", rt);
+  drawBrowsed();
+  offerUndo(`${rating ? "Stored" : "Restored"} ${many(items, items[0].album || "that photo")}`, () => {
+    const r = ratings();
+    for (const [id, v] of Object.entries(before)){ if (v) r[id] = v; else delete r[id]; }
+    LS.set("wax.rating", r);
+  });
+}
+function selBar(n){
+  if (!n) selecting = false;
+  $("#bsel").classList.toggle("hidden", !n);
+  $("#bsel").textContent = selecting ? "Done" : "Select";
+  $("#bsel").classList.toggle("on", selecting);
+  const k = picked.size;
+  $("#bselStore").classList.toggle("hidden", !selecting || !k);
+  $("#bselDel").classList.toggle("hidden", !selecting || !k);
+  $("#bselStore").textContent = (binView ? "Restore · " : "Store · ") + k;
+  $("#bselDel").textContent = "Delete · " + k;
+  if (selecting && !undoDel) binNote(k ? `${k} selected` : "Tap albums to select them");
+}
+function endSelect(){ selecting = false; picked.clear(); binNote(); drawBrowsed(); }
+const pickedItems = () => browsedAll().map(browsedItem).filter(a => picked.has(a.id));
+$("#bsel").onclick = () => { if (selecting) endSelect(); else { selecting = true; drawBrowsed(); } };
+$("#bselStore").onclick = () => { const it = pickedItems(); picked.clear(); selecting = false; rateBrowsed(it, binView ? "" : "dislike"); };
+$("#bselDel").onclick = () => { const it = pickedItems(); picked.clear(); selecting = false; deleteBrowsed(it); };
+addEventListener("keydown", e => { if (e.key === "Escape" && selecting) endSelect(); });
+// in Select (or with shift, ctrl or cmd held) a click chooses an album instead
+$("#browsedGrid").addEventListener("click", e => {
+  const img = e.target.closest("img");
+  if (!img || !(selecting || e.shiftKey || e.metaKey || e.ctrlKey) || Date.now() - bDragEnd < 150) return; // the end of a drag isn't a click
+  e.preventDefault();
+  selecting = true;
+  const id = img.dataset.id;
+  if (picked.has(id)) picked.delete(id); else picked.add(id);
+  img.parentNode.classList.toggle("sel", picked.has(id));
+  selBar($("#browsedGrid").childElementCount);
+});
 $("#bundo").onclick = () => undoDel && undoDel.undo();
 addEventListener("pagehide", () => undoDel && undoDel.finish());
 $("#fix").addEventListener("click", e => { if (e.target.id === "fix" || e.target.id === "fixbody") closeFix(); });
 addEventListener("keydown", e => { if (e.key === "Escape" && fixing) closeFix(); });
 // double-click an album to flip between its cover and your photo of it
 $("#browsedGrid").addEventListener("dblclick", e => {
+  if (selecting) return;
   const img = e.target.closest("img"), shot = img && shots.get(img.dataset.id);
   if (!shot || img.dataset.photo === "only") return;
   const flip = img.dataset.flipped !== "1";
@@ -2473,7 +2564,11 @@ menu.onclick = e => {
     return;
   }
   if (act === "fixalbum"){ closeMenu(); fixAlbum(album); return; }
-  if (act === "delalbum"){ closeMenu(); deleteBrowsed(album); return; }
+  if (act === "delalbum"){
+    closeMenu();
+    const group = picked.has(album.id) && picked.size > 1 ? pickedItems() : [album]; // right-clicking a chosen album deletes them all
+    picked.clear(); selecting = false; deleteBrowsed(group); return;
+  }
   if (act === "discover"){ closeMenu(); discover(album); return; }
   if (act === "lineage"){ closeMenu(); toLineage(album); return; }
   if (act === "decades"){ closeMenu(); viewInDecades(album); return; }
