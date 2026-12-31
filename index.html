@@ -166,7 +166,7 @@ body.decade-view{overflow:hidden}
 .qrow{display:flex;gap:4px;overflow-x:auto;overflow-y:hidden;padding-bottom:6px;scrollbar-width:thin}
 .qrow > .qtile,.qrow > .spcell{flex:0 0 160px;width:160px;min-width:0} /* every tile in both rows the same size, however long its caption */
 .spcell{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.spcell.placeholder{opacity:.15}
+.spcell.placeholder,.qlist .qtile.placeholder{opacity:.15}
 .spcell.open .qtile{outline:2px solid #1DB954;outline-offset:-2px}
 .qbtn{margin-left:auto;font:600 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--muted);background:var(--tile);border:1px solid #2a2a2e;border-radius:999px;padding:7px 12px;cursor:pointer}
 .qbtn + .qbtn{margin-left:0}
@@ -1346,7 +1346,7 @@ $("#qbody").addEventListener("click", e => {
     return;
   }
   // a queued album opens where you can play it: Spotify when it's there, otherwise wherever it was found
-  const t = e.target.closest(".qlist .qtile"), it = t && queueList().find(x => x.key === t.dataset.key);
+  const t = e.target.closest(".qlist .qtile"), it = t && !spDragged && queueList().find(x => x.key === t.dataset.key);
   if (it?.url) window.open(it.url, "_blank", "noopener");
 });
 const qmenu = $("#qmenu");
@@ -1380,7 +1380,12 @@ qmenu.onclick = e => {
   closeQmenu();
   const list = queueList(), it = list.find(x => x.key === key), rest = list.filter(x => x.key !== key);
   LS.set(QUEUE, act === "first" ? [it, ...rest] : rest);
-  renderQueue();
+  // the album moves (or goes) in place, so the row stays where you were looking
+  const row = $("#qbody .qlist"), t = row && [...row.children].find(c => c.dataset.key === key);
+  if (!t || !rest.length){ renderQueue(); return; }
+  const left = row.scrollLeft;
+  if (act === "first") row.prepend(t); else t.remove();
+  row.scrollLeft = left;
 };
 // your "Queue" playlist on Spotify, found or made once and remembered
 async function queuePlaylist(name = "Queue", store = "spotifyQueuePlaylist", about = "Albums sent from the iPod's Queue tab"){
@@ -1606,8 +1611,8 @@ $("#queue").addEventListener("wheel", e => {
 addEventListener("blur", closeSpmenu);
 // drag albums along the row to reorder them (on touch, press and hold first)
 let spPending = null, spDrag = null, spDragged = false;
-$("#spq").addEventListener("pointerdown", e => {
-  const cell = e.target.closest(".spcell");
+$("#queue").addEventListener("pointerdown", e => {
+  const cell = e.target.closest(".spcell, .qlist .qtile");
   if (!cell || e.button > 0 || spDrag) return;
   if (e.pointerType === "mouse") e.preventDefault();
   spDragged = false;
@@ -1626,7 +1631,9 @@ addEventListener("pointerup", () => { if (spPending){ clearTimeout(spPending.tim
 addEventListener("pointercancel", () => { if (spPending){ clearTimeout(spPending.timer); spPending = null; } if (spDrag) spEnd(); });
 function spBegin(p, x, y){
   spPending = null; spDragged = true;
-  const r = p.cell.getBoundingClientRect(), ghost = p.cell.cloneNode(true);
+  const r = p.cell.getBoundingClientRect(), ghost = document.createElement("div");
+  ghost.appendChild(p.cell.cloneNode(true));
+  if (p.cell.classList.contains("spcell")) ghost.replaceChildren(...ghost.firstChild.childNodes);
   ghost.className = "spghost"; ghost.style.width = r.width + "px";
   document.body.appendChild(ghost);
   p.cell.classList.add("placeholder");
@@ -1647,12 +1654,18 @@ function spMove(x, y){
 function spEnd(){
   const d = spDrag; spDrag = null;
   d.ghost.remove(); d.cell.classList.remove("placeholder");
+  setTimeout(() => { spDragged = false; }, 0);
+  if (d.row.classList.contains("qlist")){
+    // your Queue row: the new order is saved straight away
+    const order = [...d.row.children].map(c => c.dataset.key);
+    LS.set(QUEUE, queueList().sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)));
+    return;
+  }
   const order = [...d.row.children].map(c => c.dataset.id);
   const before = spq.groups.map(g => g.id).join();
   spq.groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   if (spq.groups.map(g => g.id).join() !== before){ spq.dirty = true; spqMsg = ""; }
   renderSpotifyQueue();
-  setTimeout(() => { spDragged = false; }, 0);
 }
 async function syncSpotifyQueue(btn){
   if (!spq?.dirty) return;
