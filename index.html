@@ -1376,6 +1376,16 @@ spmenu.onclick = e => {
 addEventListener("pointerdown", e => { if (!e.target.closest("#spmenu")) closeSpmenu(); }, true);
 addEventListener("keydown", e => { if (e.key === "Escape") closeSpmenu(); });
 addEventListener("wheel", closeSpmenu, { passive: true });
+// the wheel over either Queue tab row moves it left and right, then carries on up or down the page at either end
+$("#queue").addEventListener("wheel", e => {
+  const row = e.target.closest(".qrow");
+  if (!row || spDrag || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+  const d = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? row.clientWidth : 1);
+  const max = row.scrollWidth - row.clientWidth;
+  if ((d > 0 && row.scrollLeft >= max - 1) || (d < 0 && row.scrollLeft <= 0)) return;
+  e.preventDefault();
+  row.scrollLeft += d;
+}, { passive: false });
 addEventListener("blur", closeSpmenu);
 // drag albums along the row to reorder them (on touch, press and hold first)
 let spPending = null, spDrag = null, spDragged = false;
