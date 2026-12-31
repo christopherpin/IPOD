@@ -1,0 +1,29 @@
+/* B&M: record shops you've visited, city by city */
+.shops{max-width:760px;margin:0 auto;padding:16px 12px 90px}
+.shops .shead{display:flex;align-items:center;gap:8px;margin:0 0 14px}
+.shops .shead input{flex:1;min-width:0;font:inherit;color:inherit;border-radius:999px;padding:9px 16px;border:1px solid #2a2a2e;background:var(--tile)}
+.shops .sbtn{font:600 13px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;border-radius:999px;padding:10px 16px;border:1px solid #2a2a2e;background:var(--tile);color:var(--text);cursor:pointer;white-space:nowrap}
+.shops .sbtn.go{background:var(--rank);border-color:var(--rank);color:#000}
+.shops .sbtn.bad{color:#ff6b6b}
+.shops .snone{color:var(--muted);text-align:center;margin:60px 0}
+.shops .city{margin:0 0 22px}
+.shops .city h2{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;font-size:18px;color:var(--rank);cursor:pointer;user-select:none}
+.shops .city h2 small{font-size:12px;font-weight:600;color:var(--muted)}
+.shops .city.shut .shop{display:none}
+.shops .shop{background:var(--tile);border-radius:10px;padding:12px 14px;margin:0 0 6px;cursor:pointer}
+.shops .shop h3{margin:0;font-size:15px}
+.shops .shop .meta{color:var(--muted);font-size:12px;margin:2px 0 6px}
+.shops .shop p{margin:4px 0 0;white-space:pre-wrap}
+.shops .shop b{color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;margin-right:6px}
+.shops form{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--tile);border-radius:10px;padding:14px;margin:0 0 16px}
+.shops form label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.shops form .wide{grid-column:1/-1}
+.shops form input,.shops form textarea{font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg);border:1px solid #2a2a2e;border-radius:8px;padding:8px 10px;text-transform:none;letter-spacing:0}
+.shops form textarea{min-height:64px;resize:vertical}
+.shops form .acts{grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end}
+.shops form .acts .sbtn.bad{margin-right:auto}
+@media (max-width:520px){.shops form{grid-template-columns:1fr}}
+body.phone .shops{padding-bottom:calc(var(--dock) + 16px)}
+body.dock-top .shops{padding-top:var(--dock)}
+body.dock-left .shops{padding-left:var(--dock)}
+body.dock-right .shops{padding-right:var(--dock)}
