@@ -925,20 +925,23 @@ $("#fixbody").addEventListener("click", async e => {
   const cell = e.target.closest(".qres > div"), r = cell && fixRes.find(x => x.key === cell.dataset.key), old = fixing;
   if (!r || !old) return;
   closeFix();
-  const pick = { name: r.name, artist: r.artist, year: r.year, src: "", at: Date.now() };
-  // a clean cover: Spotify's when it has the album, otherwise the one the search found
-  pick.src = (await spotifyFor(browsedItem(pick)).catch(() => null))?.src || r.src || await discogsCover(pick).catch(() => null) || "";
+  // the cover you clicked (the search already prefers Spotify's), so the grid changes straight away; only when the
+  // search had no cover is Spotify or Discogs asked for one
+  const pick = { name: r.name, artist: r.artist, year: r.year, src: r.src || "", at: Date.now() };
+  if (!pick.src) pick.src = (await spotifyFor(browsedItem(pick)).catch(() => null))?.src || await discogsCover(pick).catch(() => null) || "";
+  if (!pick.src) return binNote(`Couldn't find a cover for ${r.name}. Try another result.`);
   const id = browsedItem(pick).id;
-  if (id === old.id || !pick.src) return;
+  if (id === old.id) return;
   const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === old.id), dup = mine.some(x => browsedItem(x).id === id);
   if (i >= 0){ pick.at = mine[i].at || pick.at; if (dup) mine.splice(i, 1); else mine[i] = pick; }
   else if (!dup) mine.unshift(pick);
-  LS.set("wax.browsed", mine);
-  const rt = ratings(); if (rt[old.id] && !rt[id]){ rt[id] = rt[old.id]; } delete rt[old.id]; LS.set("wax.rating", rt);
+  if (!LS.set("wax.browsed", mine)) return binNote("Couldn't save that: this browser's storage for the site is full.");
+  const rt = ratings(); if (rt[old.id] && !rt[id]) rt[id] = rt[old.id]; delete rt[old.id]; LS.set("wax.rating", rt);
   // your photo goes with the album you picked
-  const blob = (await Browsed.photos()).get(old.id);
-  if (blob){ await Browsed.keepPhoto(id, blob); await Browsed.dropPhoto(old.id); shots.delete(id); shotURL(id, blob); }
+  const blob = shots.has(old.id) && (await Browsed.photos()).get(old.id);
+  if (blob){ shots.delete(id); shotURL(id, blob); }
   drawBrowsed();
+  if (blob){ await Browsed.keepPhoto(id, blob); await Browsed.dropPhoto(old.id); }
 });
 $("#fix").addEventListener("click", e => { if (e.target.id === "fix" || e.target.id === "fixbody") closeFix(); });
 addEventListener("keydown", e => { if (e.key === "Escape" && fixing) closeFix(); });
