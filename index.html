@@ -44,6 +44,10 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-
 .brate.dislike{background:#000;border-color:#666}
 .brate.dislike::after{content:"✕";color:#bbb;font:700 11px/18px system-ui,sans-serif;display:block}
 #rmenu button.now{background:rgba(0,0,0,.14)}
+/* dragging a browsed album to a new place: it fades where it was, and the album it'll land on is outlined */
+#browsedGrid img{-webkit-user-drag:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+#browsedGrid img.placeholder{opacity:.15}
+#browsedGrid .btile.over{outline:2px solid var(--rank);outline-offset:-2px}
 .bdrop{display:flex;align-items:center;justify-content:center;margin:4px 4px 0;height:56px;border:1px dashed rgba(255,255,255,.25);border-radius:8px;
   color:var(--muted);font:600 12px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:0 12px;cursor:pointer}
 .bdrop.over{border-color:var(--rank);color:var(--rank)}
@@ -851,7 +855,7 @@ function drawBrowsed(){
   for (const a of list){
     const t = document.createElement("div"); t.className = "btile";
     const img = document.createElement("img");
-    img.src = a.src; img.loading = "lazy"; img.alt = ""; img.title = a.title; img.dataset.id = a.id; img.dataset.cover = a.src;
+    img.src = a.src; img.loading = "lazy"; img.alt = ""; img.title = a.title; img.dataset.id = a.id; img.dataset.cover = a.src; img.draggable = false;
     if (a.photoOnly) img.dataset.photo = "only";
     img.onload = () => img.classList.add("in");
     const b = document.createElement("button"); b.className = "brate " + (r[a.id] || ""); b.dataset.id = a.id;
@@ -864,6 +868,70 @@ function drawBrowsed(){
   $("#bbin").textContent = binView ? "Back To Albums" : "Disliked · " + binned;
 }
 $("#bbin").onclick = () => { binView = !binView; drawBrowsed(); };
+/* drag an album to rearrange the grid (press and hold on a phone); the order is kept in wax.browsed */
+let bpend = null, bdrag = null;
+$("#browsedGrid").addEventListener("pointerdown", e => {
+  const img = e.target.closest("img");
+  if (!img || e.button > 0 || bdrag) return;
+  if (e.pointerType === "mouse") e.preventDefault();
+  const p = bpend = { img, x: e.clientX, y: e.clientY, touch: e.pointerType !== "mouse" };
+  if (p.touch) p.timer = setTimeout(() => { if (bpend === p) bbegin(p); }, 300);
+});
+addEventListener("pointermove", e => {
+  if (bdrag){ bmove(e.clientX, e.clientY); return; }
+  if (!bpend) return;
+  if (Math.hypot(e.clientX - bpend.x, e.clientY - bpend.y) > 6){
+    if (bpend.touch){ clearTimeout(bpend.timer); bpend = null; } // a swipe scrolls
+    else bbegin(bpend, e.clientX, e.clientY);
+  }
+});
+addEventListener("pointerup", bend);
+addEventListener("pointercancel", bend);
+document.addEventListener("touchmove", e => { if (bdrag) e.preventDefault(); }, { passive: false });
+function bbegin(p, x = p.x, y = p.y){
+  bpend = null;
+  const r = p.img.getBoundingClientRect(), ghost = p.img.cloneNode();
+  ghost.className = "ghost";
+  Object.assign(ghost.style, { width: r.width + "px", height: r.height + "px" });
+  document.body.appendChild(ghost);
+  p.img.classList.add("placeholder");
+  bdrag = { img: p.img, ghost, w: r.width, h: r.height, over: null };
+  bmove(x, y);
+  // near the top or bottom of the window, the page scrolls
+  const edge = () => {
+    if (!bdrag) return;
+    const y = bdrag.y, m = 70;
+    if (y < m) scrollBy(0, -Math.ceil((m - y) / 4));
+    else if (y > innerHeight - m) scrollBy(0, Math.ceil((y - innerHeight + m) / 4));
+    bmove(bdrag.x, bdrag.y);
+    requestAnimationFrame(edge);
+  };
+  requestAnimationFrame(edge);
+}
+function bmove(x, y){
+  bdrag.x = x; bdrag.y = y;
+  bdrag.ghost.style.left = x - bdrag.w / 2 + "px"; bdrag.ghost.style.top = y - bdrag.h / 2 + "px";
+  const t = document.elementFromPoint(x, y)?.closest("#browsedGrid .btile");
+  const over = t && t !== bdrag.img.parentNode ? t : null;
+  if (over !== bdrag.over){ bdrag.over?.classList.remove("over"); over?.classList.add("over"); bdrag.over = over; }
+}
+function bend(){
+  if (bpend){ clearTimeout(bpend.timer); bpend = null; }
+  if (!bdrag) return;
+  const { img, ghost, over } = bdrag;
+  bdrag = null;
+  ghost.remove(); over?.classList.remove("over"); img.classList.remove("placeholder");
+  if (!over) return;
+  // it takes the place of the album it was dropped on; the albums between shift along by one
+  const from = img.dataset.id, to = over.querySelector("img").dataset.id;
+  const mine = LS.get("wax.browsed", []), key = x => browsedItem(x).id;
+  const i = mine.findIndex(x => key(x) === from), j = mine.findIndex(x => key(x) === to);
+  if (i < 0 || j < 0) return;
+  const [moved] = mine.splice(i, 1);
+  mine.splice(j, 0, moved);
+  if (!LS.set("wax.browsed", mine)) return binNote("Couldn't save that: this browser's storage for the site is full.");
+  drawBrowsed();
+}
 const rmenu = $("#rmenu");
 let rateFor = null;
 $("#browsedGrid").addEventListener("click", e => {
