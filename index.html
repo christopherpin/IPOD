@@ -37,10 +37,10 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-
 .bbar .bdrop{flex:1;margin:0}
 .bbin{flex:none;font:600 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--muted);background:none;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:0 14px;cursor:pointer}
 .bbin.on{color:#000;background:var(--rank);border-color:var(--rank)}
-/* each browsed album's verdict, in its corner: a ring until you've listened, filled yellow when you like it */
+/* each browsed album's verdict: a ring in its corner until you've listened, a green earmark when it's in the spotlight */
 .btile{position:relative}
 .brate{position:absolute;right:6px;bottom:6px;width:22px;height:22px;padding:0;border-radius:50%;border:2px solid rgba(255,255,255,.85);background:rgba(0,0,0,.45);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.5)}
-.brate.like{background:var(--rank);border-color:var(--rank)}
+.brate.like{top:0;right:0;bottom:auto;width:30px;height:30px;border:0;border-radius:0;background:linear-gradient(225deg,#1DB954 50%,transparent 50%);box-shadow:none}
 .brate.dislike{background:#000;border-color:#666}
 .brate.dislike::after{content:"✕";color:#bbb;font:700 11px/18px system-ui,sans-serif;display:block}
 #rmenu button.now{background:rgba(0,0,0,.14)}
@@ -276,8 +276,8 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 </div>
 <div class="menu hidden" id="rmenu">
   <button data-rate="">Not Listened Yet</button>
-  <button data-rate="like">Like</button>
-  <button data-rate="dislike">Dislike</button>
+  <button data-rate="like">Spotlight</button>
+  <button data-rate="dislike">Store</button>
 </div>
 <div class="menu hidden" id="dmenu">
   <button data-act="expand">Expand Decade</button>
@@ -843,8 +843,8 @@ async function readPhotos(files){
   drawBrowsed();
   binNote(missed ? `Couldn't make out ${missed} ${missed > 1 ? "photos" : "photo"}, so ${missed > 1 ? "they show" : "it shows"} as you took ${missed > 1 ? "them" : "it"}. Drop more photos here` : "");
 }
-/* Not Listened Yet, Like or Dislike for each browsed album (wax.rating, by album id); disliked ones go to the bin,
-   where they stay until you change your mind */
+/* Not Listened Yet, Spotlight ("like") or Store ("dislike") for each browsed album (wax.rating, by album id);
+   stored ones go to the Stored bin, where they stay until you change your mind */
 const ratings = () => LS.get("wax.rating", {});
 let binView = false;
 function drawBrowsed(){
@@ -859,13 +859,13 @@ function drawBrowsed(){
     if (a.photoOnly) img.dataset.photo = "only";
     img.onload = () => img.classList.add("in");
     const b = document.createElement("button"); b.className = "brate " + (r[a.id] || ""); b.dataset.id = a.id;
-    b.title = { like: "Liked", dislike: "Disliked" }[r[a.id]] || "Not listened yet";
+    b.title = { like: "In the spotlight", dislike: "Stored" }[r[a.id]] || "Not listened yet";
     t.append(img, b); frag.appendChild(t);
   }
   $("#browsedGrid").replaceChildren(frag);
   $("#bbin").classList.toggle("hidden", !binned && !binView);
   $("#bbin").classList.toggle("on", binView);
-  $("#bbin").textContent = binView ? "Back To Albums" : "Disliked · " + binned;
+  $("#bbin").textContent = binView ? "Back To Albums" : "Stored · " + binned;
 }
 $("#bbin").onclick = () => { binView = !binView; drawBrowsed(); };
 /* drag an album to rearrange the grid (press and hold on a phone); the order is kept in wax.browsed */
