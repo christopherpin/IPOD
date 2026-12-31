@@ -1,10 +1,9 @@
 /* browsed: photos of albums you looked at in a shop. Gemini reads each photo for the album's name,
-   artist and year; the photo is shrunk and kept in a bin that empties itself after a few days. */
+   artist and year; a small copy of the photo is kept with the album so you can check the match. */
 "use strict";
 (() => {
 const MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.0-flash"];
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
-const BIN_DAYS = 7;
 const fail = (msg, kind) => Object.assign(new Error(msg), { kind });
 
 const ASK = `This photo was taken in a record shop. It shows one or more album covers (front or back), or a record sleeve.
@@ -15,14 +14,14 @@ Reply with only this JSON, no other text:
 {"albums": [{"album": "", "artist": "", "year": 0}]}`;
 
 // a smaller JPEG: plenty for Gemini to read the cover, and much less to keep in the bin
-async function shrink(file, max = 1280){
+async function shrink(file, max = 1280, quality = 0.8){
   const img = await createImageBitmap(file).catch(() => null);
   if (!img) throw fail("That file isn't a photo the page can open.", "other");
   const s = Math.min(1, max / Math.max(img.width, img.height));
   const c = document.createElement("canvas");
   c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  return new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
+  return new Promise(r => c.toBlob(r, "image/jpeg", quality));
 }
 const b64 = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(blob); });
 
@@ -50,23 +49,37 @@ async function identify(blob, key){
   throw fail("Gemini didn't answer. " + (said ? "Google said: " + said.split(/[.\n]/)[0].slice(0, 140) + "." : "Try again in a minute."), "busy");
 }
 
-/* ---------- the bin: shrunk photos and what was read from them, deleted after BIN_DAYS ---------- */
+/* ---------- your photos: a small copy of each is kept with its album, to flip to and compare ---------- */
+// (the "bin" store is from when the full photo was kept for 7 days; what's still in it is turned into small copies once)
 let dbp = null;
 const db = () => dbp ||= new Promise((ok, no) => {
-  const q = indexedDB.open("ipod-bin", 1);
-  q.onupgradeneeded = () => q.result.createObjectStore("photos", { keyPath: "id", autoIncrement: true });
+  const q = indexedDB.open("ipod-bin", 2);
+  q.onupgradeneeded = () => {
+    if (!q.result.objectStoreNames.contains("photos")) q.result.createObjectStore("photos", { keyPath: "id", autoIncrement: true });
+    if (!q.result.objectStoreNames.contains("thumbs")) q.result.createObjectStore("thumbs");
+  };
   q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error);
 });
-const store = async mode => (await db()).transaction("photos", mode).objectStore("photos");
+const store = async (name, mode) => (await db()).transaction(name, mode).objectStore(name);
 const done = q => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-async function toBin(photo, found){ try{ await done((await store("readwrite")).add({ at: Date.now(), photo, found })); }catch{} }
-async function emptyOld(){
+// small and light: plenty to tell whether the cover matches, a few dozen KB each
+const thumb = blob => shrink(blob, 480, 0.7);
+async function keepPhoto(id, small){ try{ await done((await store("thumbs", "readwrite")).put(small, id)); }catch{} }
+async function photos(){
+  const out = new Map();
   try{
-    const s = await store("readwrite"), all = await done(s.getAll()), cut = Date.now() - BIN_DAYS * 864e5;
-    for (const x of all) if (x.at < cut) s.delete(x.id);
-    return all.filter(x => x.at >= cut).length;
-  } catch { return 0; }
+    const s = await store("thumbs", "readonly"), keys = await done(s.getAllKeys()), vals = await done(s.getAll());
+    keys.forEach((k, i) => out.set(k, vals[i]));
+  }catch{}
+  return out;
+}
+async function oldBin(){
+  try{
+    const s = await store("photos", "readwrite"), all = await done(s.getAll());
+    if (all.length) s.clear();
+    return all;
+  } catch { return []; }
 }
 
-window.Browsed = { shrink, identify, toBin, emptyOld, BIN_DAYS };
+window.Browsed = { shrink, thumb, identify, keepPhoto, photos, oldBin };
 })();

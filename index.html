@@ -273,7 +273,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <script src="wiki.js?v=2026-12-05a"></script>
 <script src="discover.js?v=2026-12-05a"></script>
 <script src="lineage.js?v=2026-10-04h"></script>
-<script src="browsed.js?v=2026-11-09"></script>
+<script src="browsed.js?v=2026-12-31"></script>
 <script>
 "use strict";
 const LS = {
@@ -731,6 +731,10 @@ function browsedAll(){
   const seen = new Set();
   return [...LS.get("wax.browsed", []), ...(browsedList || [])].filter(r => { const k = browsedItem(r).id; return !seen.has(k) && seen.add(k); });
 }
+// your photos, small copies kept in this browser: album id -> picture, for flipping a cover to the photo it came from
+const shots = new Map();
+const shotURL = (id, blob) => { if (!shots.has(id)) shots.set(id, URL.createObjectURL(blob)); return shots.get(id); };
+const photoEntry = at => ({ id: "ph:" + at + Math.random().toString(36).slice(2, 6), photo: true, at });
 async function renderBrowsed(){
   if (!browsedList){
     try { const r = await fetch("browsed.json", { cache: "no-cache" }); browsedList = r.ok ? await r.json() : []; }
@@ -738,16 +742,32 @@ async function renderBrowsed(){
     // covers come from each album's Spotify version (or Discogs when Spotify lacks it), all found before anything is drawn
     await Promise.all(browsedList.filter(r => !r.src).map(async r => { r.src = await coverFor(r); }));
     browsedList = browsedList.filter(r => r.src);
-    fillGrid($("#browsedGrid"), browsedAll().map(browsedItem));
+    await fromOldBin();
+    for (const [id, blob] of await Browsed.photos()) shotURL(id, blob);
+    drawBrowsed();
     binNote();
   }
 }
-async function binNote(msg){
-  const n = await Browsed.emptyOld();
-  $("#bdropText").textContent = msg || "Drop photos of albums here" +
-    (n ? ` · ${n} photo${n > 1 ? "s" : ""} in the bin, deleted after ${Browsed.BIN_DAYS} days` : "");
+// photos dropped before small copies were kept: any still in the old bin are given to their albums (or shown as
+// photos when no album was found) and the bin is emptied for good
+async function fromOldBin(){
+  const old = await Browsed.oldBin();
+  if (!old.length) return;
+  const mine = LS.get("wax.browsed", []), ids = new Set(mine.map(r => browsedItem(r).id));
+  for (const x of old){
+    const small = await Browsed.thumb(x.photo).catch(() => null);
+    if (!small) continue;
+    const hits = (x.found || []).map(r => browsedItem(r).id).filter(id => ids.has(id));
+    if (hits.length) for (const id of hits) await Browsed.keepPhoto(id, small);
+    else { const e = photoEntry(x.at); mine.push(e); await Browsed.keepPhoto(e.id, small); }
+  }
+  LS.set("wax.browsed", mine.sort((p, q) => (q.at || 0) - (p.at || 0)));
 }
-// each photo is shrunk, read by Gemini and put in the bin; the albums it shows join the grid all at once at the end
+function binNote(msg){
+  $("#bdropText").textContent = msg || "Drop photos of albums here · double-click an album to see your photo of it";
+}
+// each photo is shrunk and read by Gemini; a small copy stays with each album it shows (or stands in for the
+// album when none could be made out), and they all join the grid at once at the end
 let reading = false, waiting = [];
 async function readPhotos(files){
   waiting.push(...[...files].filter(f => /^image\//.test(f.type)));
@@ -755,24 +775,45 @@ async function readPhotos(files){
   const key = LS.get("gemini.key");
   if (!key) return aiSetup("Reading your photos needs a Gemini key.");
   reading = true;
-  const added = [], missed = [];
+  const added = [];
+  let n = 0, missed = 0;
+  const have = new Set(browsedAll().map(r => browsedItem(r).id));
   try {
     while (waiting.length){
       const f = waiting.shift();
-      binNote(`Reading ${added.length + missed.length + 1} of ${added.length + missed.length + 1 + waiting.length}…`);
-      let photo = null, found = [];
-      try { photo = await Browsed.shrink(f); found = await Browsed.identify(photo, key); }
-      catch(e){ if (e.kind === "key"){ LS.del("gemini.key"); waiting.unshift(f); reading = false; return aiSetup(e.message); } }
-      if (photo) await Browsed.toBin(photo, found);
-      if (!found.length){ missed.push(f.name); continue; }
-      for (const r of found){ r.src = await coverFor(r); if (r.src) added.push({ ...r, at: Date.now() }); else missed.push(r.name); }
+      binNote(`Reading ${++n} of ${n + waiting.length}…`);
+      let photo = null, small = null, found = [];
+      try { photo = await Browsed.shrink(f); small = await Browsed.thumb(photo); found = await Browsed.identify(photo, key); }
+      catch(e){ if (e.kind === "key"){ LS.del("gemini.key"); waiting.unshift(f); n--; reading = false; return aiSetup(e.message); } }
+      if (!small) continue; // not a picture the page can open
+      const hits = [];
+      for (const r of found){
+        const id = browsedItem(r).id;
+        if (have.has(id)){ hits.push(id); continue; } // already in the grid: it gets this photo too
+        r.src = await coverFor(r);
+        if (r.src){ added.push({ ...r, at: Date.now() }); have.add(id); hits.push(id); }
+      }
+      if (!hits.length){ missed++; const e = photoEntry(Date.now()); added.push(e); hits.push(e.id); }
+      for (const id of hits){ await Browsed.keepPhoto(id, small); shots.delete(id); shotURL(id, small); }
     }
   } finally { reading = false; }
-  const have = new Set(browsedAll().map(r => browsedItem(r).id));
-  const fresh = added.filter(r => !have.has(browsedItem(r).id) && have.add(browsedItem(r).id));
-  if (fresh.length){ LS.set("wax.browsed", [...fresh, ...LS.get("wax.browsed", [])]); fillGrid($("#browsedGrid"), browsedAll().map(browsedItem)); }
-  binNote(missed.length ? `Couldn't make out ${missed.length} ${missed.length > 1 ? "albums" : "album"}. Drop more photos here` : "");
+  if (added.length) LS.set("wax.browsed", [...added.reverse(), ...LS.get("wax.browsed", [])]);
+  drawBrowsed();
+  binNote(missed ? `Couldn't make out ${missed} ${missed > 1 ? "photos" : "photo"}, so ${missed > 1 ? "they show" : "it shows"} as you took ${missed > 1 ? "them" : "it"}. Drop more photos here` : "");
 }
+function drawBrowsed(){
+  const list = browsedAll().map(browsedItem).filter(a => a.src);
+  fillGrid($("#browsedGrid"), list);
+  [...$("#browsedGrid").children].forEach((img, i) => { img.dataset.cover = list[i].src; if (list[i].photoOnly) img.dataset.photo = "only"; });
+}
+// double-click an album to flip between its cover and your photo of it
+$("#browsedGrid").addEventListener("dblclick", e => {
+  const img = e.target.closest("img"), shot = img && shots.get(img.dataset.id);
+  if (!shot || img.dataset.photo === "only") return;
+  const flip = img.dataset.flipped !== "1";
+  img.src = flip ? shot : img.dataset.cover;
+  img.dataset.flipped = flip ? "1" : "";
+});
 const bdrop = $("#bdrop");
 $("#bfile").onchange = e => { readPhotos(e.target.files); e.target.value = ""; };
 // photos can be dropped anywhere on the browsed albums, not only on the strip
@@ -786,8 +827,9 @@ async function discogsCover(r){
   return hit ? hit.cover_image : null;
 }
 // in the shape a Wax record has, so the menu finds its Spotify version the same way
-const browsedItem = r => ({ id: "br:" + norm(r.name + " " + r.artist), wax: true, album: r.name, artist: r.artist, year: r.year, src: r.src,
-  title: r.name + " · " + r.artist + (r.year ? " · " + r.year : "") });
+const browsedItem = r => r.photo ? { id: r.id, photoOnly: true, src: shots.get(r.id) || "", title: "Couldn't tell which album this is" }
+  : { id: "br:" + norm(r.name + " " + r.artist), wax: true, album: r.name, artist: r.artist, year: r.year, src: r.src,
+    title: r.name + " · " + r.artist + (r.year ? " · " + r.year : "") };
 function showWaxMode(){
   const b = waxMode === "browsed", on = view === "wax";
   $("#wax").classList.toggle("hidden", !on || b);
@@ -2099,6 +2141,7 @@ document.addEventListener("contextmenu", e => {
   const rec = tile.closest("#wax") && (LS.get(WAX)?.list || []).find(r => r.id === tile.dataset.id)
     || tile.closest("#browsed") && browsedAll().map(browsedItem).find(r => r.id === tile.dataset.id) || tile.closest("#discover") && discoverItem(+tile.dataset.i)
     || tile.closest("#lineage") && lineageItem(tile.dataset.list, +tile.dataset.i);
+  if (rec?.photoOnly) return; // a photo no album was found for: nothing to send anywhere
   if (rec) rec.wax = true;
   const album = rec || (tile.closest("#pantheon, #ipod") ? byAnyId(tile.dataset.id) : albums.find(a => a.id === tile.dataset.id));
   if (!album) return;
