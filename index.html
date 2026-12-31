@@ -207,6 +207,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <main class="hidden" id="browsed">
   <div class="bbar">
     <label class="bdrop" id="bdrop"><input type="file" id="bfile" accept="image/*" multiple hidden><span id="bdropText">Drop photos of albums here</span></label>
+    <button class="bbin hidden" id="bundo">Undo</button>
     <button class="bbin hidden" id="bbin"></button>
   </div>
   <div class="wall" id="browsedGrid"></div>
@@ -267,6 +268,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
   <button data-act="ipodin">Add To iPod</button>
   <button data-act="decades">View In Decades</button>
   <button data-act="fixalbum">Fix Album Selection</button>
+  <button data-act="delalbum">Delete From Grid</button>
 </div>
 <div class="menu hidden" id="rmenu">
   <button data-rate="">Not Listened Yet</button>
@@ -307,7 +309,7 @@ body:not(.ipod-view) .sharebtn,body:not(.ipod-view) .sharebox{display:none}
 <script src="wiki.js?v=2026-12-05a"></script>
 <script src="discover.js?v=2026-12-05a"></script>
 <script src="lineage.js?v=2026-10-04h"></script>
-<script src="browsed.js?v=2026-12-31b"></script>
+<script src="browsed.js?v=2026-12-31c"></script>
 <script src="shops.js?v=2026-12-31b"></script>
 <script>
 "use strict";
@@ -821,7 +823,6 @@ async function readPhotos(files){
       try { photo = await Browsed.shrink(f); small = await Browsed.thumb(photo); found = await Browsed.identify(photo, key); }
       catch(e){ if (e.kind === "key"){ LS.del("gemini.key"); waiting.unshift(f); n--; reading = false; return aiSetup(e.message); } }
       if (!small) continue; // not a picture the page can open
-      await Browsed.toBin(photo);
       const hits = [];
       for (const r of found){
         const id = browsedItem(r).id;
@@ -831,6 +832,7 @@ async function readPhotos(files){
       }
       if (!hits.length){ missed++; const e = photoEntry(Date.now()); added.push(e); hits.push(e.id); }
       for (const id of hits){ await Browsed.keepPhoto(id, small); shots.delete(id); shotURL(id, small); }
+      await Browsed.toBin(photo, hits);
     }
   } finally { reading = false; }
   if (added.length) LS.set("wax.browsed", [...added.reverse(), ...LS.get("wax.browsed", [])]);
@@ -931,18 +933,53 @@ $("#fixbody").addEventListener("click", async e => {
   if (!pick.src) pick.src = (await spotifyFor(browsedItem(pick)).catch(() => null))?.src || await discogsCover(pick).catch(() => null) || "";
   if (!pick.src) return binNote(`Couldn't find a cover for ${r.name}. Try another result.`);
   const id = browsedItem(pick).id;
-  if (id === old.id) return;
-  const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === old.id), dup = mine.some(x => browsedItem(x).id === id);
+  // picking the same title and artist (a different edition or cover of it) changes the cover in place; picking another
+  // album takes the old one's place, or folds into that album if it's already in the grid
+  const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === old.id);
+  const dup = id !== old.id && mine.some(x => browsedItem(x).id === id);
   if (i >= 0){ pick.at = mine[i].at || pick.at; if (dup) mine.splice(i, 1); else mine[i] = pick; }
   else if (!dup) mine.unshift(pick);
   if (!LS.set("wax.browsed", mine)) return binNote("Couldn't save that: this browser's storage for the site is full.");
+  // Send To Queue goes by the version you picked when it's a Spotify album
+  const sp = /open\.spotify\.com\/album\/([A-Za-z0-9]+)/.exec(r.url || "");
+  const known = LS.get("wax.spotify", {});
+  if (sp) known[id] = { id: sp[1], ids: [sp[1]], src: pick.src, title: pick.name + " · " + pick.artist, artist: pick.artist };
+  else delete known[id];
+  LS.set("wax.spotify", known);
+  if (id === old.id) return drawBrowsed();
   const rt = ratings(); if (rt[old.id] && !rt[id]) rt[id] = rt[old.id]; delete rt[old.id]; LS.set("wax.rating", rt);
   // your photo goes with the album you picked
   const blob = shots.has(old.id) && (await Browsed.photos()).get(old.id);
   if (blob){ shots.delete(id); shotURL(id, blob); }
   drawBrowsed();
   if (blob){ await Browsed.keepPhoto(id, blob); await Browsed.dropPhoto(old.id); }
+  Browsed.renameInBin(old.id, id);
 });
+/* Delete From Grid: the album leaves the grid at once; its photo (small copy and full size) is deleted a few
+   seconds later, unless you press Undo first */
+let undoDel = null;
+function deleteBrowsed(it){
+  if (undoDel) undoDel.finish();
+  const mine = LS.get("wax.browsed", []), i = mine.findIndex(x => browsedItem(x).id === it.id);
+  if (i < 0) return;
+  const [entry] = mine.splice(i, 1), rt = ratings(), rating = rt[it.id];
+  if (!LS.set("wax.browsed", mine)) return binNote("Couldn't save that: this browser's storage for the site is full.");
+  delete rt[it.id]; LS.set("wax.rating", rt);
+  drawBrowsed();
+  const u = undoDel = {
+    finish(){ clearTimeout(u.timer); if (undoDel === u) undoDel = null; $("#bundo").classList.add("hidden"); binNote();
+      Browsed.dropPhoto(it.id); Browsed.dropFromBin(it.id); if (shots.has(it.id)){ URL.revokeObjectURL(shots.get(it.id)); shots.delete(it.id); } },
+    undo(){ clearTimeout(u.timer); undoDel = null; $("#bundo").classList.add("hidden"); binNote();
+      const now = LS.get("wax.browsed", []); now.splice(Math.min(i, now.length), 0, entry); LS.set("wax.browsed", now);
+      if (rating){ const r = ratings(); r[it.id] = rating; LS.set("wax.rating", r); }
+      drawBrowsed(); },
+    timer: setTimeout(() => u.finish(), 6000)
+  };
+  binNote(`Deleted ${it.photoOnly ? "that photo" : it.album}`);
+  $("#bundo").classList.remove("hidden");
+}
+$("#bundo").onclick = () => undoDel && undoDel.undo();
+addEventListener("pagehide", () => undoDel && undoDel.finish());
 $("#fix").addEventListener("click", e => { if (e.target.id === "fix" || e.target.id === "fixbody") closeFix(); });
 addEventListener("keydown", e => { if (e.key === "Escape" && fixing) closeFix(); });
 // double-click an album to flip between its cover and your photo of it
@@ -2311,7 +2348,7 @@ document.addEventListener("contextmenu", e => {
     const it = browsedAll().map(browsedItem).find(r => r.id === tile.dataset.id);
     if (!it) return;
     menuFor = it;
-    for (const b of menu.querySelectorAll("button")) b.classList.toggle("hidden", !(b.dataset.act === "fixalbum" || b.dataset.act === "queue" && !it.photoOnly));
+    for (const b of menu.querySelectorAll("button")) b.classList.toggle("hidden", !(b.dataset.act === "fixalbum" || b.dataset.act === "delalbum" || b.dataset.act === "queue" && !it.photoOnly));
     if (!it.photoOnly){
       const qb = menu.querySelector('[data-act="queue"]'), known = LS.get("wax.spotify", {})[it.id];
       qb.disabled = false; qb.textContent = inQueue(known || it) ? "Remove From Queue" : "Send To Queue";
@@ -2320,6 +2357,7 @@ document.addEventListener("contextmenu", e => {
     return placeMenu(e);
   }
   menu.querySelector('[data-act="fixalbum"]').classList.add("hidden");
+  menu.querySelector('[data-act="delalbum"]').classList.add("hidden");
   // a Wax record stands in for its Spotify version, which is looked up straight away
   // so does an album in Discover's row
   const rec = tile.closest("#wax") && (LS.get(WAX)?.list || []).find(r => r.id === tile.dataset.id)
@@ -2367,6 +2405,7 @@ menu.onclick = e => {
     return;
   }
   if (act === "fixalbum"){ closeMenu(); fixAlbum(album); return; }
+  if (act === "delalbum"){ closeMenu(); deleteBrowsed(album); return; }
   if (act === "discover"){ closeMenu(); discover(album); return; }
   if (act === "lineage"){ closeMenu(); toLineage(album); return; }
   if (act === "decades"){ closeMenu(); viewInDecades(album); return; }
